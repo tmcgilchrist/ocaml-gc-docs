@@ -20,8 +20,8 @@ The documentation works at two levels:
   explains how the design arrived at its current form. It refers to the
   Notes for details instead of repeating them.
 
-The starting point for OCaml is the ICFP 2020 paper *Retrofitting
-Parallelism onto OCaml* (Sivaramakrishnan et al.). It describes the
+The starting point for OCaml is the ICFP 2020 paper [*Retrofitting
+Parallelism onto OCaml*](https://doi.org/10.1145/3408995) (Sivaramakrishnan et al.). It describes the
 multicore collector and two alternative designs for its minor collector,
 of which only one was merged. The code has changed a good deal since the
 paper was written. The pacing model, the phase structure, compaction, the
@@ -44,13 +44,15 @@ current; see [Keeping the document alive](#keeping-the-document-alive).
 ## How to read this book
 
 [Chapter 1](01-overview.md) is a self-contained summary of the whole
-system. Read it first. [Chapter 2](02-values.md) covers the object
+system; read it first. [Chapter 2](02-values.md) covers the object
 representation that the rest of the book depends on. Chapters 3 to 11
 each cover one subsystem, roughly in the order in which an object meets
-them:
+them. The table lists every chapter:
 
 | Chapter | Subject |
 |---|---|
+| [1](01-overview.md) | Overview of the whole system: read this first |
+| [2](02-values.md) | Values, blocks and headers |
 | [3](03-domains.md) | Domains, interrupts, stop-the-world sections |
 | [4](04-allocation.md) | Allocation and the minor heap |
 | [5](05-write-barrier.md) | The write barrier and the memory model |

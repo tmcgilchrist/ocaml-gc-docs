@@ -15,7 +15,7 @@ of each subsystem, with a pointer to the chapter that covers it.
 Until OCaml 4.14 the runtime was single-threaded: one heap, one
 collector, one mutator. OCaml 5.0 (December 2022) merged the *Multicore
 OCaml* runtime ([#10831](https://github.com/ocaml/ocaml/pull/10831)),
-described in the ICFP 2020 paper *Retrofitting Parallelism onto OCaml*.
+described in the ICFP 2020 paper [*Retrofitting Parallelism onto OCaml*](https://doi.org/10.1145/3408995).
 The paper set two requirements that still drive the design. First,
 sequential programs must keep their performance and their GC pause times.
 Second, the C foreign-function interface, which reads OCaml memory with
@@ -134,7 +134,7 @@ The barrier does two jobs:
 2. **Concurrent marking.** While the major collector is marking, the
    *old* value of the field is **darkened**: marked and pushed onto the
    domain's mark stack. This is a **deletion barrier** (also called a
-   Yuasa barrier). It guarantees **snapshot-at-the-beginning**: every
+   [Yuasa barrier](https://doi.org/10.1016/0164-1212(90)90084-Y)). It guarantees **snapshot-at-the-beginning**: every
    object reachable when marking started will be marked in this cycle,
    whatever the mutator does in the meantime. The collector therefore
    never needs to rescan the heap, and the amount of marking work in a
@@ -148,7 +148,7 @@ barrier. This is what keeps the C API unchanged from OCaml 4. See
 
 The major heap is shared: any domain may read or point to any object in
 it. Allocation in it is nevertheless domain-local, in the style of the
-Streamflow allocator. Each domain owns a set of **pools**, 4096-word
+[Streamflow](https://doi.org/10.1145/1133956.1133968) allocator. Each domain owns a set of **pools**, 4096-word
 regions. Each pool is carved into equal slots of one **size
 class**. There are 32 size classes, covering blocks of up to 128 words
 including the header. Larger blocks are **large allocations**, obtained
@@ -189,7 +189,7 @@ cycle n+1 UNMARKED   GARBAGE    MARKED       (survivors A become UNMARKED,
 
 Because marking and sweeping act on disjoint sets of colours, they can
 run at the same time, even on the same domain. This idea comes from the
-Very Concurrent Garbage Collector (VCGC) design that the paper adopts.
+[Very Concurrent Garbage Collector](https://doi.org/10.1145/286860.286878) (VCGC) design that the paper adopts.
 
 Work happens in **slices**: short bursts of marking and sweeping that a
 domain performs when its allocation says it owes some work. Two global
@@ -228,7 +228,7 @@ cycle. See [Chapter 8](08-major-gc.md).
 A few kinds of object interact with the collector beyond "trace the
 fields":
 
-- An **ephemeron** holds weak references to one or more keys and a data
+- An **ephemeron** ([Hayes 1997](https://doi.org/10.1145/263698.263733)) holds weak references to one or more keys and a data
   field. The data is reachable only if the ephemeron and all its keys are
   reachable by other paths. Weak arrays are ephemerons without data.
   Ephemerons need extra marking rounds, coordinated across domains, and a
