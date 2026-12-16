@@ -71,7 +71,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pandoc texlive-xetex \
             texlive-latex-recommended texlive-fonts-recommended lmodern \
-            fonts-stix fonts-dejavu-core
+            fonts-dejavu-core
       - name: Build
         run: |
           opam exec -- tooling/site/build-edition.sh \
@@ -79,6 +79,7 @@ jobs:
             "${{ matrix.edition.repo }}" book ocaml site pdf
         env:
           SITE_BASE: /${{ github.event.repository.name }}/
+          MAINFONT: DejaVu Serif
           MONOFONT: DejaVu Sans Mono
       - uses: actions/upload-artifact@v4
         with:
