@@ -10,3 +10,6 @@ create-missing = false
 
 [output.html]
 no-section-label = true
+# Edition switcher for the published site; inert in a local build.
+additional-js = ["site/version-switcher.js"]
+additional-css = ["site/version-switcher.css"]

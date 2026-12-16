@@ -1,0 +1,27 @@
+/* Edition switcher; see site/version-switcher.js. */
+.edition-switcher {
+  margin: 0 0.5em;
+  padding: 0.15em 0.3em;
+  font-size: 0.85em;
+  color: var(--icons);
+  background: var(--bg);
+  border: 1px solid var(--theme-popup-border);
+  border-radius: 4px;
+  vertical-align: middle;
+}
+.edition-switcher:hover { color: var(--icons-hover); }
+.edition-pdf {
+  margin-right: 0.5em;
+  font-size: 0.85em;
+  color: var(--icons) !important;
+  text-decoration: none;
+  vertical-align: middle;
+}
+.edition-pdf:hover { color: var(--icons-hover) !important; }
+.edition-banner {
+  margin: 0 0 1.5em;
+  padding: 0.6em 1em;
+  border-left: 4px solid var(--links);
+  background: var(--quote-bg);
+  font-size: 0.9em;
+}

@@ -10,9 +10,10 @@ practice: **Notes** in the source explain local invariants, and a
 | Path | What |
 |---|---|
 | `doc/` | the book (Markdown; preface, 14 chapters, glossary, Notes index, references) |
-| `ocaml/` | the OCaml checkout the book describes; branch `gc-notes` carries the new Notes and stale-comment fixes as comment-only commits |
+| `ocaml/` | the OCaml checkout the book describes; branch `notes/trunk` carries the Notes and stale-comment fixes as comment-only commits on top of upstream `trunk` (the worktrees `ocaml-5.5/` and `ocaml-5.6/`, branches `notes/5.5` and `notes/5.6`, do the same on top of upstream `5.5` and `5.6`); see the branch naming in [site/README.md](site/README.md) |
 | `tools/ocaml-notes/` | Notes linter and link checker/renderer (port of GHC's `lint-notes`) |
 | `tools/emacs/ocaml-notes.el` | jump to a Note's definition / list its references from Emacs |
+| `site/`, `.github/workflows/` | publishing: one site with a 5.5 and a trunk edition and a switcher between them (see `site/README.md`) |
 | `tools/pandoc/links.lua` | rewrites cross-chapter links for the single-file PDF |
 | `expected-broken-note-refs` | baseline for `make check-notes` (empty: no broken references) |
 | `findings/` | bugs and stale comments found while writing (see `findings/README.md`) |
@@ -34,8 +35,16 @@ Links into the source are written symbolically (`sym:caml_modify`,
 `src:runtime/major_gc.c`, or just `Note [Write barrier]` in prose) and
 resolved at build time to GitHub URLs pinned at `HEAD` of `./ocaml`. The
 renderer warns if files in `./ocaml` have uncommitted changes, since line
-numbers then come from the working tree. Until `gc-notes` is on GitHub,
-build with `make html URL_BASE=https://github.com/<fork>/ocaml/blob/<sha>`.
+numbers then come from the working tree. The Notes are on a fork, so build
+with `make html REPO=tmcgilchrist/ocaml`; links work once the commit is
+pushed there.
+
+## Publishing
+
+The published site has three editions, OCaml 5.5 (branch `release-5.5`,
+the default), the OCaml 5.6 pre-release (`release-5.6`) and trunk
+(`master`), with a switcher between them. See
+`site/README.md` for the setup, the workflows and `site/preview.sh`.
 
 ## Keeping it current
 

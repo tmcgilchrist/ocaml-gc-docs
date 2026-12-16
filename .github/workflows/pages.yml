@@ -1,0 +1,114 @@
+# Build every edition listed in site/editions.json and publish them
+# together on GitHub Pages. See site/README.md.
+name: Publish site
+
+on:
+  push:
+    branches: [master, 'release-*']
+  workflow_run:
+    workflows: [Rebase trunk Notes]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  editions:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.read.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          sparse-checkout: site
+      - id: read
+        run: echo "matrix=$(jq -c .editions site/editions.json)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: editions
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: ${{ fromJSON(needs.editions.outputs.matrix) }}
+    steps:
+      - name: Tooling (master)
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          path: tooling
+      - name: Book text (${{ matrix.edition.docs_ref }})
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.edition.docs_ref }}
+          path: book
+      - name: OCaml with Notes (${{ matrix.edition.repo }}@${{ matrix.edition.notes_ref }})
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.edition.repo }}
+          ref: ${{ matrix.edition.notes_ref }}
+          path: ocaml
+          fetch-depth: 1
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5
+      - run: opam install -y dune
+      - name: Install mdbook
+        run: |
+          curl -sSL https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz \
+            | tar -xz -C /usr/local/bin mdbook
+        env:
+          MDBOOK_VERSION: 0.4.40
+      - name: Install pandoc and xelatex
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pandoc texlive-xetex \
+            texlive-latex-recommended texlive-fonts-recommended lmodern \
+            fonts-stix fonts-dejavu-core
+      - name: Build
+        run: |
+          opam exec -- tooling/site/build-edition.sh \
+            "${{ matrix.edition.name }}" "${{ matrix.edition.path }}" \
+            "${{ matrix.edition.repo }}" book ocaml site pdf
+        env:
+          SITE_BASE: /${{ github.event.repository.name }}/
+          MONOFONT: DejaVu Sans Mono
+      - uses: actions/upload-artifact@v4
+        with:
+          name: edition-${{ matrix.edition.name }}
+          path: site
+          include-hidden-files: true
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          sparse-checkout: site
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: edition-*
+          path: site-out
+          merge-multiple: true
+      - run: site/assemble.sh site-out
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site-out
+      - id: deployment
+        uses: actions/deploy-pages@v4

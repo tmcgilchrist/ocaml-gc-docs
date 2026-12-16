@@ -1,8 +1,8 @@
 # Findings
 
 Problems in the OCaml runtime found while writing this book, at trunk
-commit 32952e4a07 (5.7.0+dev). None of them is fixed on the `gc-notes`
-branch, which changes comments only. Severity is our assessment.
+commit 32952e4a07 (5.7.0+dev). None of them is fixed on the `notes/*`
+branches, which change comments only. Severity is our assessment.
 
 ## Confirmed bugs
 

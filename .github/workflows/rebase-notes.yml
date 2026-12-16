@@ -1,0 +1,85 @@
+# Keep the trunk edition current: rebase the fork's notes/trunk branch
+# (upstream trunk plus the Notes commits) onto upstream trunk, check that the
+# Notes and the book still agree, and push. It only ever writes
+# refs/heads/notes/* and refs/tags/notes/* on the fork (see site/README.md,
+# "Branch naming"), so the fork's other branches are never touched.
+# A successful run triggers "Publish site". On failure, open an issue.
+#
+# Needs a repository secret NOTES_PUSH_TOKEN: a fine-grained personal access
+# token with "Contents: read and write" on the fork named below.
+name: Rebase trunk Notes
+
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  FORK: tmcgilchrist/ocaml
+  BRANCH: notes/trunk
+  UPSTREAM_BRANCH: trunk
+  UPSTREAM: https://github.com/ocaml/ocaml.git
+
+jobs:
+  rebase:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.FORK }}
+          ref: ${{ env.BRANCH }}
+          path: ocaml
+          fetch-depth: 0
+          filter: blob:none
+          token: ${{ secrets.NOTES_PUSH_TOKEN }}
+      - name: Rebase onto upstream trunk
+        id: rebase
+        working-directory: ocaml
+        run: |
+          case "$BRANCH" in notes/*) ;; *) echo "BRANCH must be notes/*"; exit 1;; esac
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM"
+          git fetch --filter=blob:none upstream "$UPSTREAM_BRANCH"
+          old=$(git rev-parse HEAD)
+          echo "old=$old" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "upstream/$UPSTREAM_BRANCH" HEAD; then
+            echo "Already on top of upstream $UPSTREAM_BRANCH."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git rebase "upstream/$UPSTREAM_BRANCH" || { git rebase --abort; exit 1; }
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - if: steps.rebase.outputs.changed == 'true'
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5
+      - if: steps.rebase.outputs.changed == 'true'
+        name: Check Notes and book links
+        run: |
+          opam install -y dune
+          opam exec -- make check OCAML=ocaml
+      - if: steps.rebase.outputs.changed == 'true'
+        name: Push, keeping the previous commit reachable
+        working-directory: ocaml
+        run: |
+          old=${{ steps.rebase.outputs.old }}
+          tag="notes/archive/$UPSTREAM_BRANCH/$(git show -s --format=%cd --date=format:%Y%m%d "$old")-$(git rev-parse --short "$old")"
+          git tag "$tag" "$old"
+          git push origin "refs/tags/$tag"
+          git push --force-with-lease="refs/heads/$BRANCH:$old" origin "HEAD:refs/heads/$BRANCH"
+      - if: failure()
+        name: Open an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --repo "${{ github.repository }}" \
+            --title "Rebasing the trunk Notes failed" \
+            --body "The scheduled rebase of $FORK:$BRANCH onto upstream $UPSTREAM_BRANCH failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. Rebase by hand, run make check, and push."

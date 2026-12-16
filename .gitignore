@@ -6,9 +6,11 @@ TAGS
 
 # The OCaml checkout the book describes (a separate repository)
 /ocaml/
+/ocaml-5.5/
+/ocaml-5.6/
 
-# Patch series already committed on the gc-notes branch of ./ocaml
-/patches/
+# Patch series for the Notes branches of ./ocaml, ./ocaml-5.5 and ./ocaml-5.6
+/patches-*/
 
 # Third-party papers used as sources
 *.pdf

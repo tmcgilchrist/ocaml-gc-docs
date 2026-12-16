@@ -1,0 +1,33 @@
+{
+  "editions": [
+    {
+      "name": "5.5",
+      "label": "OCaml 5.5",
+      "path": "5.5/",
+      "default": true,
+      "docs_ref": "release-5.5",
+      "repo": "tmcgilchrist/ocaml",
+      "notes_ref": "notes/5.5"
+    },
+    {
+      "name": "5.6",
+      "label": "OCaml 5.6 (pre-release)",
+      "path": "5.6/",
+      "default": false,
+      "docs_ref": "release-5.6",
+      "repo": "tmcgilchrist/ocaml",
+      "notes_ref": "notes/5.6",
+      "banner": "This edition describes OCaml 5.6, which has not been released yet."
+    },
+    {
+      "name": "trunk",
+      "label": "OCaml trunk",
+      "path": "trunk/",
+      "default": false,
+      "docs_ref": "master",
+      "repo": "tmcgilchrist/ocaml",
+      "notes_ref": "notes/trunk",
+      "banner": "This edition describes OCaml trunk, which is under development."
+    }
+  ]
+}

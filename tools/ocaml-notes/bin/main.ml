@@ -806,6 +806,7 @@ let () =
   let with_doc = ref false in
   let tags_out = ref "TAGS" in
   let url_base = ref "" in
+  let repo = ref "ocaml/ocaml" in
   let commit = ref "" in
   let mode = ref "" in
   let spec =
@@ -820,7 +821,9 @@ let () =
       ("--accept", Arg.Set accept, " with check: rewrite the --expected baseline");
       ("--tags", Arg.Set_string tags_out, "FILE  output of the tags mode");
       ("--url-base", Arg.Set_string url_base,
-       "URL  link prefix (default https://github.com/ocaml/ocaml/blob/COMMIT)");
+       "URL  link prefix (default https://github.com/REPO/blob/COMMIT)");
+      ("--repo", Arg.Set_string repo,
+       "OWNER/NAME  GitHub repository holding the pinned commit (default ocaml/ocaml)");
       ("--commit", Arg.Set_string commit, "SHA  commit to pin links to (default: HEAD of --root)") ]
   in
   Arg.parse (Arg.align spec) (fun m -> mode := m) usage;
@@ -899,7 +902,7 @@ let () =
   | "doc-check" | "doc-render" ->
       let fs = doc_fs () in
       let sha = commit () in
-      let ub = if !url_base <> "" then !url_base else "https://github.com/ocaml/ocaml/blob/" ^ sha in
+      let ub = if !url_base <> "" then !url_base else "https://github.com/" ^ !repo ^ "/blob/" ^ sha in
       let src = { src_root = !root; src_files = src_files; cache = Hashtbl.create 64 } in
       let ctx = { src; db = db_src; url_base = ub; commit = sha } in
       load_dirty !root;
@@ -921,7 +924,7 @@ let () =
         l |> rep "commit" sha
           |> rep "commit-short" (String.sub sha 0 (min 10 (String.length sha)))
           |> rep "commit-date" date |> rep "ocaml-version" version
-          |> rep "commit-url" ("https://github.com/ocaml/ocaml/tree/" ^ sha)
+          |> rep "commit-url" ("https://github.com/" ^ !repo ^ "/tree/" ^ sha)
       in
       let nerr = ref 0 in
       if !mode = "doc-render" && !out = "" then (prerr_endline "--out DIR is required"; exit 2);

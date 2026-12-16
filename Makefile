@@ -8,10 +8,13 @@
 #
 # Variables:
 #   OCAML     the OCaml source checkout the book describes (default ./ocaml)
-#   URL_BASE  where links into the source point; default
-#             https://github.com/ocaml/ocaml/blob/<HEAD of $(OCAML)>.
-#             Set it to a fork's blob URL when the Notes are on an unmerged
-#             branch, e.g. URL_BASE=https://github.com/<you>/ocaml/blob/gc-notes
+#   REPO      the GitHub repository that holds HEAD of $(OCAML), as
+#             OWNER/NAME (default ocaml/ocaml). Links into the source go to
+#             https://github.com/$(REPO)/blob/<HEAD of $(OCAML)>, so set it to
+#             the fork that carries the Notes, e.g. REPO=tmcgilchrist/ocaml.
+#   URL_BASE  overrides the whole link prefix, if REPO is not enough.
+#   SITE_URL  the path the HTML is served under, e.g. /ocaml-gc-docs/trunk/
+#             (needed for the 404 page when publishing; see site/README.md)
 
 OCAML    ?= ocaml
 BUILD    ?= build
@@ -20,7 +23,9 @@ CHAPTERS := $(shell sed -n 's/^.*(\([0-9a-z-]*\.md\)).*$$/\1/p' doc/SUMMARY.md)
 MAINFONT ?= STIXGeneral
 MONOFONT ?= Menlo
 
-URL_FLAG := $(if $(URL_BASE),--url-base $(URL_BASE),)
+REPO     ?= ocaml/ocaml
+
+URL_FLAG := --repo $(REPO) $(if $(URL_BASE),--url-base $(URL_BASE),)
 
 .PHONY: all check check-notes check-doc render html pdf tags test clean \
         $(NOTES)
@@ -47,7 +52,7 @@ render: $(NOTES)
 	$(NOTES) --root $(OCAML) --doc doc --out $(BUILD)/md $(URL_FLAG) doc-render
 
 html: render
-	mdbook build
+	$(if $(SITE_URL),MDBOOK_OUTPUT__HTML__SITE_URL=$(SITE_URL)) mdbook build
 
 pdf: render
 	cd $(BUILD)/md && pandoc $(CHAPTERS) \
