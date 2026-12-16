@@ -161,3 +161,14 @@ contributors who have maintained and reworked the runtime since it was
 merged; the per-release history in [Chapter 13](13-paper.md) names them
 with their changes. The outline of topics owes a debt to Nick Barnes's
 [Inside OCaml](https://github.com/NickBarnes/inside-ocaml) notes.
+
+## Licence
+
+Copyright © 2026 Tim McGilchrist. The text of this book is licensed under
+the [Creative Commons Attribution 4.0 International
+licence](https://creativecommons.org/licenses/by/4.0/) (CC BY 4.0): you may
+share and adapt it for any purpose, with credit. Code and comments quoted
+from the OCaml sources, including the Notes, remain under the licence of
+the OCaml distribution (the GNU LGPL 2.1 with the OCaml static-linking
+exception). The tools that build the book are under the BSD 3-Clause
+licence.
