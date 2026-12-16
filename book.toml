@@ -1,0 +1,12 @@
+[book]
+title = "The OCaml 5 Garbage Collector"
+description = "A companion to the OCaml 5 runtime source: the garbage collector, allocator, domains and their invariants"
+language = "en"
+src = "build/md"
+
+[build]
+build-dir = "build/html"
+create-missing = false
+
+[output.html]
+no-section-label = true

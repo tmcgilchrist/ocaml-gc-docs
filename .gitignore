@@ -1,0 +1,14 @@
+# Build output
+/build/
+_build/
+*.elc
+TAGS
+
+# The OCaml checkout the book describes (a separate repository)
+/ocaml/
+
+# Patch series already committed on the gc-notes branch of ./ocaml
+/patches/
+
+# Third-party papers used as sources
+*.pdf
