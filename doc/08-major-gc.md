@@ -25,8 +25,8 @@ rotation), [`runtime/caml/shared_heap.h`](src:runtime/caml/shared_heap.h),
 ## The design in one page
 
 The design is the one in the paper, which takes its colour scheme from
-the Very Concurrent Garbage Collector (VCGC) of Huelsbergen and
-Winterbottom. The collector does not stop the world to switch from marking
+the Very Concurrent Garbage Collector (VCGC) of [Huelsbergen and
+Winterbottom](https://doi.org/10.1145/286860.286878). The collector does not stop the world to switch from marking
 to sweeping. Instead, the colour field of each header (see
 [Values](02-values.md)) holds one of three colours:
 

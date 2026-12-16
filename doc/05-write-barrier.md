@@ -51,8 +51,8 @@ its field `A.f` is the only path to an unmarked block `X`. The mutator
 loads `X` from `A.f`, stores it into a field of a block that has already
 been scanned (or keeps it on its stack, which will not be scanned
 again), and overwrites `A.f`. Now `X` is reachable, but the marker will
-never reach it, and it will be swept. A deletion barrier (Yuasa's
-barrier) prevents this: when a pointer is overwritten during marking,
+never reach it, and it will be swept. A deletion barrier ([Yuasa's
+barrier](https://doi.org/10.1016/0164-1212(90)90084-Y)) prevents this: when a pointer is overwritten during marking,
 the old target is darkened, i.e. marked and pushed on the current
 domain's mark stack ([`caml_darken`](sym:caml_darken)). Any path from the
 snapshot that the mutator cuts is thereby preserved at the cut.
@@ -300,7 +300,7 @@ Bytecode uses the same C functions: `SETFIELD` and friends call
 ## The memory model
 
 OCaml 5 implements the memory model of Dolan, Sivaramakrishnan and
-Madhavapeddy, "Bounding Data Races in Space and Time" (PLDI 2018), in
+Madhavapeddy, ["Bounding Data Races in Space and Time"](https://doi.org/10.1145/3192366.3192421) (PLDI 2018), in
 which data races have defined behaviour. The comments in
 [`memory.c`](src:runtime/memory.c) explain how; this section only
 points to them.

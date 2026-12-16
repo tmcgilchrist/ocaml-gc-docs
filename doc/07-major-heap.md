@@ -25,7 +25,7 @@ OCaml programs allocate at a high rate, and in OCaml 5 every domain
 promotes objects into the same major heap. OCaml 4's allocators (next-fit,
 first-fit, best-fit) are single-threaded, and a lock around them would
 cost too much at that rate. The paper instead adopts the design of Streamflow
-(Schneider et al., 2006): memory is divided into pages, each page holds
+([Schneider et al., 2006](https://doi.org/10.1145/1133956.1133968)): memory is divided into pages, each page holds
 objects of a single size, and each thread owns a set of pages from which
 it allocates without synchronising with other threads.
 

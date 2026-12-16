@@ -451,7 +451,7 @@ arena twice, as a `FIXME` in `caml_gc_set` notes.
 ## Changes since the paper
 
 - **Safepoints.** The paper (§3.4) says polls follow "the algorithm from
-  [Feeley 1993]" and bound the number of instructions until a safepoint.
+  [Feeley 1993](https://doi.org/10.1145/165180.165205)" and bound the number of instructions until a safepoint.
   Upstream OCaml uses the structural placement above
   ([#10039](https://github.com/ocaml/ocaml/pull/10039), 4.13), with no
   instruction counting.

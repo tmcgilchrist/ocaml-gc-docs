@@ -132,7 +132,7 @@ never rotates. It is used for:
 - a transient lock while a continuation's stack is being scanned
   (Note [Continuation marking]).
 
-Chapter 8 explains how the colours are used: Note [Colours and colour
+[Chapter 8](08-major-gc.md) explains how the colours are used: Note [Colours and colour
 rotation].
 
 ## 2.5 Young and old
@@ -172,7 +172,7 @@ NOT_MARKABLE header, or set the pointer's low bit so it reads as an
 immediate. The marker reads the header of every block it reaches without
 checking where the block lives. It marks the block only if the colour is
 UNMARKED, and it never sees GARBAGE, because nothing reachable can be
-GARBAGE (Chapter 8).
+GARBAGE ([Chapter 8](08-major-gc.md)).
 
 ## 2.7 Sizes that matter to the collector
 
