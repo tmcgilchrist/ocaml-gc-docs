@@ -38,7 +38,7 @@ exception case runs on the parent. With `Effect.Shallow`, a handler
 handles only the first effect, and each resumption
 (`continue_with k v h`) supplies the handler for the rest of the
 computation.
-See the PLDI 2021 paper *Retrofitting Effect Handlers onto OCaml* and the
+See the PLDI 2021 paper [*Retrofitting Effect Handlers onto OCaml*](https://doi.org/10.1145/3453483.3454039) and the
 summary at the top of [`fiber.h`](src:runtime/caml/fiber.h#text=Overview of the stack switching primitives).
 
 ## 10.2 Fiber stacks live outside the heap

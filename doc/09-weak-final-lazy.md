@@ -25,7 +25,7 @@ while mutators on other domains keep running until that moment.
 
 ## 9.1 Ephemerons and weak arrays
 
-An ephemeron has one or more keys and one data field. It does not keep
+An ephemeron ([Hayes 1997](https://doi.org/10.1145/263698.263733)) has one or more keys and one data field. It does not keep
 its keys alive. It keeps its data alive only while the ephemeron itself
 and all of its (non-empty) keys are alive through other paths. A key or
 data field is **empty** if it was never set, was unset, or was erased by
