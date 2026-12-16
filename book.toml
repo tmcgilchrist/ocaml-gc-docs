@@ -1,5 +1,6 @@
 [book]
 title = "The OCaml 5 Garbage Collector"
+authors = ["Tim McGilchrist"]
 description = "A companion to the OCaml 5 runtime source: the garbage collector, allocator, domains and their invariants"
 language = "en"
 src = "build/md"

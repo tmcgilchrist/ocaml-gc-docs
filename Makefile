@@ -61,6 +61,7 @@ pdf: render
 	  --pdf-engine=xelatex --toc --toc-depth=2 \
 	  --metadata title="The OCaml 5 Garbage Collector" \
 	  --metadata subtitle="A companion to the runtime source" \
+	  --metadata author="Tim McGilchrist" \
 	  -V documentclass=report -V geometry:margin=2.5cm -V fontsize=10pt \
 	  -V mainfont="$(MAINFONT)" -V monofont="$(MONOFONT)" \
 	  -V monofontoptions=Scale=0.85 -V colorlinks=true \

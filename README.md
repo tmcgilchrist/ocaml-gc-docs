@@ -46,6 +46,12 @@ the default), the OCaml 5.6 pre-release (`release-5.6`) and trunk
 (`master`), with a switcher between them. See
 `site/README.md` for the setup, the workflows and `site/preview.sh`.
 
+## Licence
+
+The book (`doc/`, `findings/README.md`) is © 2026 Tim McGilchrist under
+CC BY 4.0; the code is under the BSD 3-Clause licence; quoted OCaml
+sources keep OCaml's licence. See [`LICENSE.md`](LICENSE.md).
+
 ## Keeping it current
 
 See "Keeping the document alive" in the preface. In short: move `ocaml/`
