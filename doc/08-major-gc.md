@@ -214,7 +214,7 @@ domain that has left the STW set, and opportunistic slices (see
  | Phase_sweep_ephe          |  each domain: ephe sweep,               |
  +---------------------------+  final_update_last                      |
    |  to_ephe_sweep == 0 && final_update_last == 0                     |
-   |  && no orphans                                  [STW, re-check]   |
+   |  && no orphans                                  [STW, no re-check]|
    +-------------------------------------------------------------------+
 
   N = domains in the STW section; to_X = num_domains_to_X;
@@ -230,7 +230,7 @@ first two of these transitions are made by
 at most one transition per STW section (it is an `if`/`else if`), so going
 from `Phase_sweep_and_mark_main` to `Phase_sweep_ephe` takes two STW
 sections. The last transition is the end of the cycle,
-[`stw_try_cycle_all_domains`](sym:stw_try_cycle_all_domains), described in
+[`stw_cycle_all_domains`](sym:stw_cycle_all_domains), described in
 [Ending a cycle](#ending-a-cycle). The ephemeron and finaliser parts of
 the later phases are the subject of [Chapter 9](09-weak-final-lazy.md).
 Note [Major GC phases and mark delay] sits at the enum.
@@ -250,17 +250,15 @@ When a domain has finished sweeping its pools, and marking has not
 started, it enters the **Idle sub-state**. This is not a phase; it is the
 branch of [`major_collection_slice`](sym:major_collection_slice) guarded by
 `sweeping_done && !caml_marking_started()`. An idle slice commits
-nominal work, consuming its budget without doing anything, until the
-global work counter reaches
+nominal work without doing anything: as much as the collector is behind
+(`alloc_counter` − `work_counter`), but no more than is left of the
+allowance that ends when the global work counter reaches
 [`work_counter_min_before_mark`](sym:work_counter_min_before_mark) (see
-[Pacing](#pacing)). It then calls
+[Pacing](#pacing)). When the allowance is used up, it calls
 [`request_mark_phase`](sym:request_mark_phase), which sets
-[`caml_gc_mark_phase_requested`](sym:caml_gc_mark_phase_requested). If it
-did no sweeping in this slice it also requests a minor collection, so that
-a program that does not allocate still reaches the next step. The Idle
-sub-state was added by [#14365](https://github.com/ocaml/ocaml/pull/14365)
-for small heaps, and [#15062](https://github.com/ocaml/ocaml/pull/15062)
-made idle work consume slice budget.
+[`caml_gc_mark_phase_requested`](sym:caml_gc_mark_phase_requested). The
+Idle sub-state was added by
+[#14365](https://github.com/ocaml/ocaml/pull/14365) for small heaps.
 
 Marking begins at the next STW minor collection (see
 [The minor collector](06-minor-gc.md)). Its leader samples and clears
@@ -306,7 +304,7 @@ flag (`sweeping_done`, `marking_done`, `final_info->updated_first`, ...):
 |---|---|---|
 | [`num_domains_to_sweep`](sym:num_domains_to_sweep) | cycle start, to the number of domains | 0 |
 | [`num_domains_to_mark`](sym:num_domains_to_mark) | cycle start, to the number of domains | 0 |
-| `ephe_round_info.num_domains_done` | 0 when marking starts | equal to `num_domains_todo` |
+| `ephe_cycle_info.num_domains_done` | 0 at cycle start and at each new ephemeron round | equal to `num_domains_todo` |
 | `num_domains_to_final_update_first`, `_last` | cycle start, to the number of domains | 0 |
 | `num_domains_to_ephe_sweep` | entry to `Phase_sweep_ephe` | 0 |
 | `num_domains_orphaning_finalisers` | 0 | 0 |
@@ -327,11 +325,10 @@ finalisable value can resurrect an UNMARKED block and raise it again.
 The paper says the counter "monotonically decreases to 0" in the absence
 of ephemerons and weak references. In the code it is not monotonic, so a
 domain that observes a complete phase outside a STW section has only a
-hint. The protocol, used for every transition after the first, is:
+hint. The protocol, used for the two phase changes within a cycle, is:
 
 1. At the end of a non-opportunistic slice, a domain that sees a complete
-   phase requests a STW section (`stw_try_complete_gc_phase` or
-   `stw_try_cycle_all_domains`).
+   phase requests a STW section (`stw_try_complete_gc_phase`).
 2. Inside it, the last domain to reach a barrier evaluates the condition
    again, while every other domain waits at the barrier. No domain is
    running a mutator or a slice, so no work can appear.
@@ -339,21 +336,26 @@ hint. The protocol, used for every transition after the first, is:
 
 Without the re-check, marking revived between the slice and the STW
 section would be ignored, and live blocks would be freed. Without the
-barrier, domains could see different answers and some would end the
-cycle while others did not. The comment in `stw_try_cycle_all_domains`
-spells this out; the re-check at the end of the cycle was added by
-[#14813](https://github.com/ocaml/ocaml/pull/14813).
+barrier, domains could see different answers and some would change phase
+while others did not.
+
+The end of the cycle is different: a domain that sees
+`is_complete_phase_sweep_ephe()` at the end of a slice runs
+[`stw_cycle_all_domains`](sym:stw_cycle_all_domains), which does not
+evaluate the condition again; it only asserts, in debug builds, that the
+marking, sweeping and ephemeron counters are at their targets. In
+`Phase_sweep_ephe` marking cannot revive (see below), so what this leaves
+unchecked is orphaned work (see
+[Orphaned work](#orphaned-work-and-domain-termination)).
 
 One ordering matters inside [`mark`](sym:runtime/major_gc.c:mark). When a
-domain's mark stack runs out, it sets `marking_done` and decrements
-`num_domains_to_mark` with a CAS loop. If it is the last marking domain
-(the counter is 1), it first starts a new ephemeron round with
-[`ephe_next_round`](sym:ephe_next_round). In the opposite order another
-domain could see "everything marked, every domain done with the current
-round" for a round that began before the last marking, and end the phase
-early. Only the last domain starts a round since
-[#14774](https://github.com/ocaml/ocaml/pull/14774); in the paper's Fig. 7
-every domain that empties its stack does.
+domain's mark stack runs out, it first starts a new ephemeron round with
+[`ephe_next_cycle`](sym:ephe_next_cycle) (the code calls ephemeron rounds
+*cycles*), and only then sets `marking_done` and decrements
+`num_domains_to_mark`. In the opposite order another domain could see
+"everything marked, every domain done with the current round" for a round
+that began before the last marking, and end the phase early. As in the
+paper's Fig. 7, every domain that empties its stack starts a new round.
 
 `Phase_sweep_ephe`'s condition does not mention `num_domains_to_mark`.
 Once marking is over, the ephemeron accessors clean dead keys before
@@ -366,7 +368,7 @@ single synchronisation per cycle, at its end; Fig. 7 adds ephemeron
 rounds, two phases, and the in-barrier re-check for MARK → SWEEP_EPHE only.
 The code has an explicit sweep counter (Fig. 3 cycles when marking is done
 and does not count sweeping), four phases, counters for finalisers and
-orphans, and the re-check on every transition. A paced cycle needs at
+orphans, and the re-check on both phase changes within a cycle. A paced cycle needs at
 least four STW sections, more when a re-check fails: the minor collection
 that starts marking, two phase changes, and the end of the cycle (a forced
 cycle does all of them inside one). Note [Termination detection] lists every place
@@ -383,11 +385,10 @@ domain:
 
 1. In a barrier, the last domain sets `Phase_sweep_and_mark_main`, resets
    `global_roots_status`, records how much work the sweep-only part of the
-   cycle took (`latest_sweep_allocs`), and initialises the ephemeron
-   rounds.
-2. The domain moves its live ephemerons to its todo list and adopts
-   orphaned ephemerons and finalisers, which may contain roots (see
+   cycle took (`latest_sweep_allocs`), and adopts any orphaned ephemerons
+   and finalisers, which may contain roots (see
    [Orphaned work](#orphaned-work-and-domain-termination)).
+2. The domain moves its live ephemerons to its todo list.
 3. One domain, the first to CAS `global_roots_status` from `WAITING` to
    `MARKING`, darkens the **global roots**: the roots registered from C
    with `caml_register_global_root` and its generational variants, and in
@@ -397,7 +398,9 @@ domain:
    ([`caml_do_roots`](sym:caml_do_roots)): C local roots, the current
    fiber's stack and saved registers, other systhreads' roots (through
    `caml_scan_roots_hook`), finaliser functions and pending finalisation
-   items. It then darkens its statmemprof roots.
+   items. It then darkens its statmemprof roots. A domain with no
+   ephemerons to examine leaves the ephemeron rounds at once
+   (`ephe_todo_list_emptied`).
 5. Each domain waits, running opportunistic slices, until
    `global_roots_status` is `MARKED`.
 
@@ -458,22 +461,20 @@ fields are credited as work.
 
 When the stack is full, [`realloc_mark_stack`](sym:realloc_mark_stack)
 decides between compressing and growing. If the stack, not counting its
-"large" entries (more than `BITS_PER_WORD` fields), is bigger than
+"large" entries (more than `BITS_PER_WORD` fields), is smaller than
 1/[`caml_mark_stack_prune_factor`](sym:caml_mark_stack_prune_factor)
-(default 32) of the domain's own heap,
+(default 32) of the domain's own heap, the stack grows: the part held by
+small entries doubles. Otherwise, or if the allocation fails,
 [`mark_stack_prune`](sym:mark_stack_prune) moves the small entries into
 the compressed stack and keeps the large ones, which are smaller as
-ranges. If that leaves the stack less than two-thirds full it stops;
-otherwise, and whenever the stack is below the bound, the stack grows by
-at least half. Running out of memory is fatal only if compression cannot
-free a single slot. Compression replaced an older overflow scheme in
+ranges. Compression replaced an older overflow scheme in
 [#11284](https://github.com/ocaml/ocaml/pull/11284), which also excluded
-large entries from the bound. Growing the stack when compression does not
-make room comes from
-[#15327](https://github.com/ocaml/ocaml/pull/15327), which fixed a stack
-overflow, and resulting memory corruption, when a domain with a small heap
-marked many large blocks from other domains' heaps: the bound is relative
-to the domain's own heap, but a domain marks blocks in every heap.
+large entries from the bound. The bound is relative to the domain's own
+heap, but a domain marks blocks in every heap, and nothing grows the stack
+when compression frees no slot. A domain with a small heap that marks many
+large blocks (more than 64 fields on 64-bit platforms) from other domains'
+heaps can therefore overflow its mark stack and corrupt memory; this is a
+known bug, fixed after 5.5.
 
 The compressed stack is consumed by `mark` when the stack proper is empty,
 one chunk at a time, through
@@ -487,8 +488,8 @@ rebuild the `addrmap`.
 mark stack and the marking of children sits a 256-entry ring buffer,
 [`prefetch_buffer_t`](sym:prefetch_buffer_t)
 ([#11827](https://github.com/ocaml/ocaml/pull/11827)). Scanning a range
-pushes every markable child into the buffer and issues a read prefetch for
-its header and first fields; the child is examined only later, when it is
+pushes every markable child into the buffer and issues a prefetch for its
+header and first fields; the child is examined only later, when it is
 popped. The loop keeps at least 64 entries in the buffer while there is
 other work ("fill mode") and drains it when the stack is empty or the
 budget is spent. Each iteration does one of three things:
@@ -501,9 +502,9 @@ budget is spent. Each iteration does one of three things:
 3. Else pop a range from the mark stack.
 
 A range that is not finished, because the budget ran out or the buffer
-filled, is pushed back. The prefetches are reads, not writes: a block that
-is already marked is only read, and a write prefetch would cause
-contention between domains. `mark_slice_darken` repeats the same logic for
+filled, is pushed back. `caml_prefetch` is a prefetch with intent to
+write, since the block's header will be written if it is UNMARKED.
+`mark_slice_darken` repeats the same logic for
 the compressed stack, without the buffer.
 
 [`mark`](sym:runtime/major_gc.c:mark) wraps the loop: it runs
@@ -550,16 +551,18 @@ already been replaced by `()`, which a second force would call. A lost
 `Forcing` → `Forward` change makes every later force raise
 `Lazy.Undefined`.
 
-So [`mark_header`](sym:mark_header) uses a CAS for headers with tag
-`Lazy_tag` or `Forcing_tag`, and on failure re-reads the header and tries
-again with the new tag. The mutator's CAS also fails if only the colour
-changed, and retries. For other tags no mutator writes the header of a
-major block, and racing markers write the same value, so a relaxed store
-is enough. Every marking path goes through `mark_header`; until
-[#14816](https://github.com/ocaml/ocaml/pull/14816) (OCaml 5.6),
-`caml_darken`, used for roots and by the write barrier, did a plain store.
-The paper already described the CAS. Note [Marking lazy values] is at
-`mark_header`.
+So the marking loop ([`do_some_marking`](sym:do_some_marking), and
+[`mark_slice_darken`](sym:mark_slice_darken), which duplicates it) uses a
+CAS for headers with tag `Lazy_tag` or `Forcing_tag`, and on failure
+re-reads the header and tries again with the new tag. The mutator's CAS
+also fails if only the colour changed, and retries. For other tags no
+mutator writes the header of a major block, and racing markers write the
+same value, so a relaxed store is enough.
+[`caml_darken`](sym:caml_darken), used for roots and by the write
+barrier, does not take this precaution: it writes MARKED with a relaxed
+store whatever the tag, so a tag change that races with it can be lost.
+This is a known bug, fixed after 5.5. The paper already described the
+CAS. Note [Marking lazy values] is next to the marking code.
 
 ## Slices
 
@@ -567,16 +570,16 @@ A slice is a call to
 [`major_collection_slice`](sym:major_collection_slice). In order, it:
 
 1. computes its target (see [Pacing](#pacing));
-2. adopts orphaned work;
-3. sweeps, if the domain has not finished sweeping;
-4. runs the Idle sub-state, if sweeping is done and marking has not
+2. sweeps, if the domain has not finished sweeping;
+3. runs the Idle sub-state, if sweeping is done and marking has not
    started;
-5. marks, if marking has started and the domain's marking is not done;
-6. outside opportunistic slices: updates finalisers in `Phase_mark_final`
-   and `Phase_sweep_ephe`, marks or sweeps ephemerons, and tries to
-   change phase, returning to step 5, if budget remains, after a phase
-   change or when new marking appears;
-7. outside opportunistic slices: tries to end the cycle.
+4. marks, if marking has started and the domain's marking is not done;
+5. outside opportunistic slices, once marking has started: updates
+   finalisers in `Phase_mark_final` and `Phase_sweep_ephe`, adopts
+   orphaned work, marks or sweeps ephemerons, and tries to change phase,
+   returning to step 4, if budget remains, after a phase change or when
+   new marking appears;
+6. outside opportunistic slices: tries to end the cycle.
 
 Each step that does work loops over chunks from
 [`get_major_slice_work`](sym:get_major_slice_work) and reports what it did
@@ -654,7 +657,8 @@ GC work is measured in **work units**, which are roughly words:
 - sweeping: the size of every pool slot that survives
   ([`pool_sweep`](sym:pool_sweep)), with garbage and free slots costing
   nothing, and the size of every large block examined;
-- ephemeron sweeping: one per dead ephemeron, the size of each live one;
+- ephemeron sweeping: nothing for a dead ephemeron, the size of each live
+  one;
 - idle: nominal units, committed without doing anything.
 
 Two global counters, [`alloc_counter`](sym:alloc_counter) and
@@ -749,8 +753,8 @@ for a chunk, does it, and commits it, until the answer is not positive.
   `work_counter_min_before_mark` is set to `work_counter` plus
   [`caml_small_heap_limit`](sym:caml_small_heap_limit) (default
   `Small_heap_limit_def`, 262144 units, tunable as the
-  `small_heap_limit` tweak). Idle work is committed only within slice
-  targets and budgets, so on a heap whose sweep takes less work than that,
+  `small_heap_limit` tweak). An idle slice commits no more work than the
+  collector is behind, so on a heap whose sweep takes less work than that,
   marking waits until the program has allocated enough to generate the
   difference: up to 64 Ki words at the default *o*. The documentation of
   `space_overhead` in `stdlib/gc.mli` describes the effect on small heaps.
@@ -776,41 +780,40 @@ finished sweeping.
 ## Ending a cycle
 
 At the end of each non-opportunistic slice, a domain that sees the last
-phase complete loops on `stw_try_cycle_all_domains`, run on all domains,
-until either the cycle counter
-[`caml_major_cycles_completed`](sym:caml_major_cycles_completed) changes
-or the phase is no longer complete. In the STW section every domain does
+phase complete loops on `stw_cycle_all_domains`, run on all domains,
+until the cycle counter
+[`caml_major_cycles_completed`](sym:caml_major_cycles_completed) changes,
+whichever domain ended the cycle. As described under
+[Termination detection](#termination-detection), the condition is not
+evaluated again inside the section. In the STW section every domain does
 the following (Note [Ending a major cycle]):
 
-1. **Re-check.** In a barrier, the last domain evaluates the completion
-   condition into `can_cycle_all_domains`; if it is false, every domain
-   returns.
-2. **Statmemprof.** `caml_memprof_after_major_gc` updates the profiler's
+1. **Statmemprof.** `caml_memprof_after_major_gc` updates the profiler's
    tables of tracked blocks (see Note [Memprof tracked blocks are weak]).
-3. **Minor collection.** A full STW minor collection, without a major
+2. **Minor collection.** A full STW minor collection, without a major
    slice. The phase is still `Phase_sweep_ephe`, so promoted blocks are
    MARKED and survive the rotation as UNMARKED.
-4. **Rotation.** In a barrier, the last domain runs
+3. **Rotation.** In a barrier, the last domain runs
    [`cycle_major_heap_from_stw_single`](sym:cycle_major_heap_from_stw_single):
    rotate the colours; increment `caml_major_cycles_completed`; optionally
    log the previous cycle's measured space overhead; reset
-   `num_domains_to_sweep`, `num_domains_to_mark` and both final-update
-   counters to the number of domains in the section; set
+   `num_domains_to_sweep`, `num_domains_to_mark`, the ephemeron round
+   counters and both final-update counters; set
    `Phase_sweep_main`; record `work_counter_at_sweep_start` and set
    `work_counter_min_before_mark`; clear `caml_gc_mark_phase_requested`;
    and free code fragments that were unregistered during the cycle.
-5. **Verification.** With `OCAMLRUNPARAM=V=1`,
+4. **Verification.** With `OCAMLRUNPARAM=V=1`,
    [`caml_verify_heap_from_stw`](sym:caml_verify_heap_from_stw) checks
    that every block reachable from the domain's roots and the global roots
    is now UNMARKED, followed by a barrier.
-6. **Pools.** [`caml_cycle_heap`](sym:caml_cycle_heap) moves the domain's
+5. **Pools.** [`caml_cycle_heap`](sym:caml_cycle_heap) moves the domain's
    pools and large blocks back to its unswept lists; the first domain to
    get there also adopts orphaned heaps (see Note [Orphaned pools]).
-7. **Compaction**, if requested by `Gc.compact` (see
+6. **Compaction**, if requested by `Gc.compact` (see
    [Compaction](11-compaction.md)).
-8. **Bookkeeping.** Sample statistics; reset `sweeping_done`,
+7. **Bookkeeping.** Sample statistics; reset `sweeping_done`,
    `marking_done` and the finaliser flags of the domain.
-9. **Final barrier**, so that no mutator resumes before every domain has
+8. **Final barrier**, so that no mutator resumes before every domain has
    finished.
 
 This STW section marks nothing. In the paper, `cycleHeap` also marked
@@ -870,23 +873,30 @@ Then it gives away its pools and large blocks. The things handed over are
 - **Pools and large blocks** go to a global free list; see
   [The major heap](07-major-heap.md) and Note [Orphaned pools].
 
-[`adopt_orphaned_work`](sym:adopt_orphaned_work) runs at the start of
-every slice, again before marking within a slice, and when marking starts.
-A terminating domain does not adopt unless it is the last domain. The
-adopter appends the ephemerons to its own live list, merges the finaliser
-tables, and, if it had already done its finaliser updates for this cycle,
-re-increments the counters so that it does them again.
+[`adopt_orphaned_work`](sym:adopt_orphaned_work) runs in every
+non-opportunistic slice once marking has started, after the finaliser
+updates, and when marking starts. A terminating domain does not adopt in
+its slices. The adopter appends the ephemerons to its own live list,
+merges the finaliser tables, and, if it had already done its finaliser
+updates for this cycle, re-increments the counters so that it does them
+again.
 
-The invariant, from [#14813](https://github.com/ocaml/ocaml/pull/14813),
-is that orphaned ephemerons and finalisers are adopted in the cycle in
-which they were orphaned: every completion condition requires
-`no_orphaned_work()`. This is what lets the ephemerons be orphaned MARKED
-(the adopter checks this in debug builds) and what keeps the
-final-update counters right. An orphan that survived a colour rotation
-would turn UNMARKED on a list nobody marks or sweeps. Orphaned pools, by
-contrast, are adopted only at the end of a cycle, by the first domain to
-run `caml_cycle_heap`, or earlier by an allocator that needs a pool. See
-Note [Orphaned work never outlives a cycle] and Note [Domain termination].
+Every completion condition requires `no_orphaned_work()`, so orphaned
+ephemerons and finalisers are normally adopted in the cycle in which they
+were orphaned. That is what lets the ephemerons be orphaned MARKED and
+keeps the final-update counters right. The end of the cycle, however, does
+not re-check its condition, so a domain that orphans its ephemerons
+between the check and the STW section leaves them over the colour
+rotation, where they turn UNMARKED. The code allows for this. A domain
+terminating in `Phase_sweep_ephe` sweeps its ephemerons before orphaning
+them, "in case they stay orphaned until the next GC cycle", and
+`caml_mark_roots_stw` adopts whatever is left when the next cycle starts
+marking; it checks in debug builds that the orphans are UNMARKED by then,
+and the comment there explains why. Finalisers are orphaned only before
+the cycle can end. Orphaned pools, by contrast, are adopted only at the
+end of a cycle, by the first domain to run `caml_cycle_heap`, or earlier
+by an allocator that needs a pool. See Note [Orphaned work never outlives
+a cycle] and Note [Domain termination].
 
 The paper says only that a terminating domain sweeps its pages, empties
 its mark stack, and leaves its ephemerons on a global list "adopted by one
@@ -953,7 +963,7 @@ memory needs a further collection; `stdlib/gc.mli` documents this. Note
   and more.
 - Runtime events record spans for slices, marking, sweeping, ephemeron
   work, phase changes and the end of the cycle, and counters for the
-  pacing values and the work done in each slice. See
+  pacing values. See
   [Observing the GC](12-observing.md).
 
 ## Changes since the paper
@@ -965,30 +975,25 @@ memory needs a further collection; `stdlib/gc.mli` documents this. Note
   5.5). New blocks are UNMARKED before marking starts; the paper always
   allocated MARKED.
 - **Idle sub-state** for small heaps
-  ([#14365](https://github.com/ocaml/ocaml/pull/14365),
-  [#15062](https://github.com/ocaml/ocaml/pull/15062)).
+  ([#14365](https://github.com/ocaml/ocaml/pull/14365)).
 - **Four phases and at least four STW sections per paced cycle**, where the paper
   says there is "only one synchronisation point". `Phase_mark_final`, for
   `Gc.finalise`, is described in the paper's text but is now a phase of its
   own.
 - **Explicit sweep counter.** `num_domains_to_sweep` must reach 0 before
   marking can end; Fig. 3 has no sweep counter.
-- **Re-check in a barrier for every transition**, including the end of the
-  cycle ([#14813](https://github.com/ocaml/ocaml/pull/14813)); Fig. 7 has it
-  only for MARK → SWEEP_EPHE.
-- **Ephemeron rounds**: only the last domain to finish marking starts a
-  round ([#14774](https://github.com/ocaml/ocaml/pull/14774)); rounds count
-  only domains with ephemerons to examine
-  ([#14733](https://github.com/ocaml/ocaml/pull/14733)). See
-  [Chapter 9](09-weak-final-lazy.md).
+- **Re-check in a barrier for both phase changes** within a cycle; Fig. 7
+  has it only for MARK → SWEEP_EPHE. The end of the cycle has none.
+- **Ephemeron rounds**: as in Fig. 7, every domain that finishes marking
+  starts a new round, but rounds count only domains with ephemerons to
+  examine. See [Chapter 9](09-weak-final-lazy.md).
 - **New domains** created before marking starts must mark.
 - **Global roots** are darkened by one domain, non-incrementally, while
   the others wait; the paper marks them incrementally.
 - **No Free colour**: free slots are NOT_MARKABLE.
 - **Mark stack** entries are field ranges, with overflow handled by
-  compression ([#11284](https://github.com/ocaml/ocaml/pull/11284),
-  [#15327](https://github.com/ocaml/ocaml/pull/15327)); the paper does not
-  discuss overflow.
+  compression ([#11284](https://github.com/ocaml/ocaml/pull/11284)); the
+  paper does not discuss overflow.
 - **Prefetching** in the marking loop
   ([#11827](https://github.com/ocaml/ocaml/pull/11827)).
 - **Pacing** with global `alloc_counter` and `work_counter`
@@ -999,13 +1004,13 @@ memory needs a further collection; `stdlib/gc.mli` documents this. Note
   ([#13736](https://github.com/ocaml/ocaml/pull/13736)) and `Gc.ramp_up`
   ([#13300](https://github.com/ocaml/ocaml/pull/13300)). The paper does not
   describe pacing.
-- **Lazy CAS** on every marking path only since
-  [#14816](https://github.com/ocaml/ocaml/pull/14816) (5.6), although the
-  paper describes it.
+- **Lazy CAS** in the marking loop, as the paper describes, but not in
+  `caml_darken`.
 - **Opportunistic work** happens while waiting in STW sections and for
   global roots, not in `Domain.cpu_relax`.
 - **Orphaned ephemerons and finalisers** are put in a phase-neutral
-  state, counted, and always adopted within the cycle.
+  state and counted; orphaned ephemerons left over the end of a cycle are
+  adopted when the next cycle starts marking.
 
 ## Open questions
 
@@ -1028,8 +1033,8 @@ memory needs a further collection; `stdlib/gc.mli` documents this. Note
   `caml_reset_major_pacing`, so its use to size the idle allowance after
   `Gc.full_major` is hard to interpret.
 - **Per-domain pacing quantities.** *TW* and the mark stack bound use the
-  calling domain's heap; a TODO in `realloc_mark_stack` notes the problem
-  for the mark stack, but nothing says whether it is intended for pacing.
+  calling domain's heap; a comment in `realloc_mark_stack` notes the
+  consequence for the mark stack, but nothing says whether it is intended for pacing.
 
 ## Notes in the source
 

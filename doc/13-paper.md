@@ -6,9 +6,11 @@ survive. Much of the detail, however, has been redesigned since: the
 order of operations in a cycle, the pacing model, the ephemeron
 algorithm, lazy values, the allocator's free lists, the limits on
 domains, and the absence of compaction. This chapter lists what has
-changed, with the pull requests responsible, so that a reader who knows
-the paper can update their picture. Each item points to the chapter that
-describes the current design.
+changed up to the OCaml 5.5 branch (5.5.2 and the fixes since), which
+this edition describes, with the
+pull requests responsible, so that a reader who knows the paper can
+update their picture. Each item points to the chapter that describes the
+design as it is in that release.
 
 ## 13.1 What has stayed
 
@@ -53,18 +55,18 @@ is no read barrier anywhere in the runtime.
 
 ## 13.3 Differences by topic
 
-| Topic | Paper | Now | Main PRs | Chapter |
+| Topic | Paper | OCaml 5.5 | Main PRs | Chapter |
 |---|---|---|---|---|
-| Start of a cycle | after the colour rotation, every domain immediately marks its roots | the cycle starts with a **sweep-only phase**; roots are marked later, inside a minor collection, and an **idle** sub-state waits for enough GC work to accumulate before marking starts | [#13580](https://github.com/ocaml/ocaml/pull/13580) (5.5), [#14365](https://github.com/ocaml/ocaml/pull/14365) (5.5), [#15062](https://github.com/ocaml/ocaml/pull/15062) | [8](08-major-gc.md) |
+| Start of a cycle | after the colour rotation, every domain immediately marks its roots | the cycle starts with a **sweep-only phase**; roots are marked later, inside a minor collection, and an **idle** sub-state waits for enough GC work to accumulate before marking starts | [#13580](https://github.com/ocaml/ocaml/pull/13580) (5.5), [#14365](https://github.com/ocaml/ocaml/pull/14365) (5.5) | [8](08-major-gc.md) |
 | Allocation colour | always Marked | UNMARKED before marking starts, MARKED after | [#13580](https://github.com/ocaml/ocaml/pull/13580) | [8](08-major-gc.md) |
 | Phases | MARK and SWEEP_EPHE (Fig. 7) | four phases: `Phase_sweep_main`, `Phase_sweep_and_mark_main`, `Phase_mark_final`, `Phase_sweep_ephe`; at least four STW synchronisations per cycle, where Fig. 3 has one | [#13580](https://github.com/ocaml/ocaml/pull/13580) | [8](08-major-gc.md) |
 | Pacing | each domain does work proportional to its own allocation; large pauses blamed on pacing (§6.1.2) | global allocation and work counters: work done by any domain counts towards every domain's slice target, so domains share the work whoever allocated; slices are split into bounded chunks; a ramp-up mode suspends pacing | [#11903](https://github.com/ocaml/ocaml/pull/11903) (5.1), [#11750](https://github.com/ocaml/ocaml/pull/11750) (5.1), [#13736](https://github.com/ocaml/ocaml/pull/13736), [#13300](https://github.com/ocaml/ocaml/pull/13300) (5.4) | [8](08-major-gc.md) |
 | Major slice trigger | at each minor collection | when half of the minor heap arena has been used; minor collections and major slices are independent | [#11750](https://github.com/ocaml/ocaml/pull/11750) (5.1) | [4](04-allocation.md) |
-| Mark stack | a stack of grey objects | a stack of *field ranges*; on overflow, entries are compressed into a bitmap; a prefetch ring buffer hides cache misses | [#11284](https://github.com/ocaml/ocaml/pull/11284) (5.1), [#11827](https://github.com/ocaml/ocaml/pull/11827) (5.1), [#13582](https://github.com/ocaml/ocaml/pull/13582), [#14570](https://github.com/ocaml/ocaml/pull/14570) | [8](08-major-gc.md) |
-| Ephemerons | mutable API; any domain emptying its mark stack starts a new round | immutable public API; a new round starts only when *all* domains have finished marking; the minor collector can now clear ephemerons | [#10737](https://github.com/ocaml/ocaml/pull/10737) (4.14), [#13643](https://github.com/ocaml/ocaml/pull/13643) (5.4), [#14774](https://github.com/ocaml/ocaml/pull/14774), [#14657](https://github.com/ocaml/ocaml/pull/14657) | [9](09-weak-final-lazy.md) |
+| Mark stack | a stack of grey objects | a stack of *field ranges*; on overflow, entries are compressed into a bitmap; a prefetch ring buffer hides cache misses | [#11284](https://github.com/ocaml/ocaml/pull/11284) (5.1), [#11827](https://github.com/ocaml/ocaml/pull/11827) (5.1), [#13582](https://github.com/ocaml/ocaml/pull/13582) (5.4) | [8](08-major-gc.md) |
+| Ephemerons | mutable API; any domain emptying its mark stack starts a new round, and all domains are counted | immutable public API; rounds still start whenever a domain empties its mark stack, but count only domains with ephemerons to examine; the minor collector can now clear ephemerons | [#10737](https://github.com/ocaml/ocaml/pull/10737) (4.14), [#13643](https://github.com/ocaml/ocaml/pull/13643) (5.4) | [9](09-weak-final-lazy.md) |
 | Finalisers | `finalise` values handled when marking first completes, `finalise_last` after SWEEP_EPHE | the same idea with explicit phases (`Phase_mark_final`) and a protocol for orphaning finalisers of terminating domains | [#12710](https://github.com/ocaml/ocaml/pull/12710) | [9](09-weak-final-lazy.md) |
-| Lazy values | `Forcing` tag holding the forcing domain's id; `Lazy.try_force` | no domain id and no `try_force`: any concurrent or recursive forcing raises `Lazy.Undefined`; `Lazy.Mutexed` for blocking initialisation; the marker's CAS on lazy headers now covers every marking path | ocaml-multicore#760, [#14043](https://github.com/ocaml/ocaml/pull/14043) (5.5), [#14816](https://github.com/ocaml/ocaml/pull/14816) | [9](09-weak-final-lazy.md) |
-| Fibers | a fiber being scanned is "locked"; a mutator wanting to switch to it spins | the lock is the continuation's colour, set to NOT_MARKABLE by a CAS; the resuming mutator scans the stack itself if no one has; continuations hold one field | [#12969](https://github.com/ocaml/ocaml/pull/12969), [#12735](https://github.com/ocaml/ocaml/pull/12735), [#14469](https://github.com/ocaml/ocaml/pull/14469) | [10](10-fibers.md) |
+| Lazy values | `Forcing` tag holding the forcing domain's id; `Lazy.try_force` | no domain id and no `try_force`: any concurrent or recursive forcing raises `Lazy.Undefined`; `Lazy.Mutexed` for blocking initialisation; the marker's CAS on lazy headers is in the marking loop but not in `caml_darken` | ocaml-multicore#760, [#14043](https://github.com/ocaml/ocaml/pull/14043) (5.5) | [9](09-weak-final-lazy.md) |
+| Fibers | a fiber being scanned is "locked"; a mutator wanting to switch to it spins | the lock is the continuation's colour, set to NOT_MARKABLE by a CAS; the resuming mutator scans the stack itself if no one has; continuations hold the first and last fibers of the suspended chain | [#12969](https://github.com/ocaml/ocaml/pull/12969) (5.2), [#12735](https://github.com/ocaml/ocaml/pull/12735) (5.2) | [10](10-fibers.md) |
 | Minor heap layout | power-of-two aligned arenas with a guard area (for the read barrier); maximum size and domain count fixed at build time | one contiguous reservation of `max_domains` slots, re-reserved at run time if a domain asks for a larger minor heap; no alignment requirement | [#11082](https://github.com/ocaml/ocaml/pull/11082), [#13272](https://github.com/ocaml/ocaml/pull/13272) (5.3) | [4](04-allocation.md) |
 | Number of domains | fixed at build time (128) | run-time parameter `d`, default 128 on 64-bit, at most 4096 | [#13272](https://github.com/ocaml/ocaml/pull/13272) (5.3) | [3](03-domains.md) |
 | Interrupts | a multiple-producer single-consumer queue per domain | one pending-interrupt flag per domain and a single global STW request | ocaml-multicore#583 | [3](03-domains.md) |
@@ -116,17 +118,17 @@ phase ([#13580](https://github.com/ocaml/ocaml/pull/13580)), and an idle phase d
 Generational stack scanning arrives on ARM64, POWER and RISC-V
 ([#13594](https://github.com/ocaml/ocaml/pull/13594)). `Gc.Tweak` is added ([#14367](https://github.com/ocaml/ocaml/pull/14367)).
 
-**5.6 (unreleased in this checkout).** Continuations shrink to one field
-([#14469](https://github.com/ocaml/ocaml/pull/14469)). A group of ephemeron fixes and changes makes new rounds
-wait for all domains ([#14774](https://github.com/ocaml/ocaml/pull/14774)) and guarantees that orphaned
-ephemerons do not survive a cycle ([#14813](https://github.com/ocaml/ocaml/pull/14813)). A race in the marking of
-lazy values is fixed ([#14816](https://github.com/ocaml/ocaml/pull/14816)). Prefetch instructions distinguish
-reads from writes ([#14570](https://github.com/ocaml/ocaml/pull/14570)).
-
-**5.7 (development).** The minor collector's promotion path is rewritten
-for speed ([#14571](https://github.com/ocaml/ocaml/pull/14571)), and pool sweeping is about 20% faster
-([#15283](https://github.com/ocaml/ocaml/pull/15283)). A mark-stack overflow involving large blocks owned by
-other domains is fixed ([#15327](https://github.com/ocaml/ocaml/pull/15327)).
+**5.5.1 (September 2026) and 5.5.2.** Bug-fix releases. For the memory
+manager, 5.5.1 bounds the per-domain cache of fiber stacks
+([#14940](https://github.com/ocaml/ocaml/pull/14940)), adds the missing
+`EV_MINOR_EPHE_CLEAN` constructor to `Runtime_events.runtime_phase`
+([#14966](https://github.com/ocaml/ocaml/pull/14966)) and fixes the units of
+the `EV_C_MINOR_ALLOCATED_WORDS` counter
+([#14969](https://github.com/ocaml/ocaml/pull/14969)). 5.5.2 hardens the
+runtime-events transport ([#15076](https://github.com/ocaml/ocaml/pull/15076),
+[#15119](https://github.com/ocaml/ocaml/pull/15119),
+[#15177](https://github.com/ocaml/ocaml/pull/15177)). Neither changes the
+design.
 
 ## 13.5 Reading the paper today
 
@@ -137,15 +139,17 @@ bring it up to date:
   [`num_domains_to_mark`](sym:num_domains_to_mark). It can increase as
   well as decrease.
 - Read Fig. 3's `cycleHeap` as
-  [`stw_try_cycle_all_domains`](sym:stw_try_cycle_all_domains), followed
+  [`stw_cycle_all_domains`](sym:stw_cycle_all_domains), followed
   by a sweep-only phase. The non-incremental root marking happens later,
   in [`caml_mark_roots_stw`](sym:caml_mark_roots_stw).
 - Read Fig. 7's MARK phase as two phases, `Phase_sweep_and_mark_main` and
   `Phase_mark_final`, with the "finalise first" barrier between them made
   explicit.
-- Read Fig. 7's `gEpheRound` and `gNumDomsMarkedEphe` as the fields of
-  [`ephe_round_info`](sym:ephe_round_info). There, only the last domain to
-  finish marking starts a new round.
+- Read Fig. 7's `gEpheRound` and `gNumDomsMarkedEphe` as the fields
+  `ephe_cycle` and `num_domains_done` of `ephe_cycle_info` (the code calls
+  ephemeron rounds *cycles*), and `gNumDoms` as `num_domains_todo`, which
+  counts only domains with ephemerons left to examine. As in the paper,
+  every domain that empties its mark stack starts a new round.
 - Read "Free" (blue) blocks as free runs with NOT_MARKABLE headers.
 - Read the domain identifier stored in `Forcing` blocks, and
   `Lazy.try_force`, as gone.

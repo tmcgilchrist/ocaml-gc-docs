@@ -145,9 +145,9 @@ stack:
   bytecode uses offsets and needs nothing;
 - every `c_stack_link` that refers to the old stack. There may be several,
   because callbacks from C run on the current stack;
-- with frame pointers, the saved frame-pointer chain
-  ([`relocate_frame_pointers`](sym:relocate_frame_pointers),
-  [#13635](https://github.com/ocaml/ocaml/pull/13635)).
+- with frame pointers, the saved frame-pointer chain above each such C
+  frame, which is rewritten in the same loop
+  ([#13635](https://github.com/ocaml/ocaml/pull/13635)).
 
 It then frees the old stack. Only the *current* stack is ever
 reallocated, and this is what keeps the fix-ups local. No heap object
@@ -158,38 +158,37 @@ continuation before the stack is resumed (10.5). The function is marked
 
 ## 10.5 Continuations
 
-A continuation is a block with [`Cont_tag`](sym:Cont_tag) and a single
-field ([#14469](https://github.com/ocaml/ocaml/pull/14469); it had two
-since [#12735](https://github.com/ocaml/ocaml/pull/12735)). The field
-holds `Val_ptr(cont_tail)`, where `cont_tail` is the fiber whose handler
-caught the effect, or `Val_ptr(NULL)` once the continuation has been
-used. The suspended fibers form a chain through their parent links, from
-`cont_head`, the fiber that performed, to `cont_tail`. Instead of storing
-`cont_head` in a second field, the parent of `cont_tail` points back to
-`cont_head`, closing a cycle:
+A continuation is a block with [`Cont_tag`](sym:Cont_tag) and two
+fields ([#12735](https://github.com/ocaml/ocaml/pull/12735)). The
+suspended fibers form a chain through their parent links, from the fiber
+that performed the effect to the **last fiber**, the one whose handler
+caught it, whose parent link is NULL. Field 0 holds `Val_ptr` of the
+first fiber of the chain, or `Val_ptr(NULL)` once the continuation has
+been used; field 1 holds `Val_ptr` of the last fiber, so that the chain
+need not be walked:
 
 ```text
-continuation            cont_head  --parent-->  ...  --parent-->  cont_tail
- [ Val_ptr(tail) ] ------------------------------------------------^   |
-                            ^------------------parent-----------------+
+continuation          performer --parent--> ... --parent--> last fiber --parent--> NULL
+ [ field 0 ] ----------^                                       ^
+ [ field 1 ] --------------------------------------------------+
 ```
 
-To resume, the runtime reads `cont_head` from `Stack_parent(cont_tail)`,
-sets `Stack_parent(cont_tail)` to the current fiber, and switches to
-`cont_head`. A freshly allocated fiber has no parent yet and is its own
-head.
+To resume, the runtime sets the parent of the last fiber to the current
+fiber and switches to the first one. When an effect is re-performed by an
+outer handler, the current fiber is appended to the chain and field 1 is
+updated.
 
 **Every continuation is born young.** In native code the compiler
-allocates the continuation on the minor heap immediately before calling
-`caml_perform`, which initialises its field with a plain store; the code
-in [`cmmgen.ml`](src:asmcomp/cmmgen.ml#text=caml_perform initialises the continuation)
-forbids any allocation in between. Bytecode allocates it in the
-`PERFORM` instruction. C callbacks also allocate young continuations
+allocates the continuation on the minor heap, with both fields 0, as an
+argument of the call to `caml_perform` (the `Pperform` case of
+[`cmmgen.ml`](src:asmcomp/cmmgen.ml#text=| Pperform ->)), and
+`caml_perform` fills in the fields with plain stores. Bytecode allocates
+it in the `PERFORM` instruction. C callbacks also allocate young continuations
 ([10.6](#106-stacks-as-roots)).
 
 **Linearity.**
 [`caml_continuation_use_noexc`](sym:caml_continuation_use_noexc) takes
-the stack out of a continuation by replacing the field with
+the stack out of a continuation by replacing field 0 with
 `Val_ptr(NULL)`, with a CAS unless the domain is alone; if another
 domain got there first it returns `Val_ptr(NULL)`, and the resume
 primitive or [`caml_continuation_use`](sym:caml_continuation_use) raises
@@ -199,7 +198,8 @@ domain at a time, and no continuation ever refers to a running stack.
 back; it is used only by
 [`caml_get_continuation_callstack`](sym:runtime/backtrace_nat.c:caml_get_continuation_callstack),
 which reads the frames of a suspended continuation without resuming it,
-inside a `CAMLnoalloc` block, so that no collection sees the empty field.
+inside a `CAMLnoalloc` block, so that no collection sees the empty
+field.
 An unsafe `caml_drop_continuation` primitive was removed in
 [#12994](https://github.com/ocaml/ocaml/pull/12994).
 
@@ -207,8 +207,8 @@ An unsafe `caml_drop_continuation` primitive was removed in
 
 **Scanning a native stack.** [`caml_scan_stack`](sym:caml_scan_stack)
 applies a scanning action to every live value in a chain of fibers,
-starting at a given fiber and following parent links, and stopping if
-the chain returns to its start (a continuation's cycle). For each fiber,
+starting at a given fiber and following parent links until a fiber has
+no parent. For each fiber,
 [`scan_stack_frames`](sym:scan_stack_frames) walks the frames from `sp`
 upwards. The return address saved below each frame is looked up in the
 **frame table**, a hash table built from the frame descriptors that the
@@ -422,9 +422,9 @@ fiber must first be resumed, and resumption waits for the scan to end.
   mutator scans the stack itself if no marker has. The mutator side is
   skipped for young continuations and before marking starts
   ([#13580](https://github.com/ocaml/ocaml/pull/13580)).
-- **Continuations.** One field and a cyclic parent link
-  ([#14469](https://github.com/ocaml/ocaml/pull/14469)); the
-  representation postdates the paper.
+- **Continuations.** Two fields, the first and last fibers of the
+  suspended chain ([#12735](https://github.com/ocaml/ocaml/pull/12735));
+  the representation postdates the paper.
 - **Generational stack scanning** on POWER, RISC-V and ARM64
   ([#13594](https://github.com/ocaml/ocaml/pull/13594)).
 - **Unreachable continuations** leak their stacks; the paper does not

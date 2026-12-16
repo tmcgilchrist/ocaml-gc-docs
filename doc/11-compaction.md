@@ -39,9 +39,7 @@ one. Later changes:
 - [#14025](https://github.com/ocaml/ocaml/pull/14025) (5.4): a race between
   compaction and domain termination;
 - [#14123](https://github.com/ocaml/ocaml/pull/14123) (5.5): an integer
-  overflow;
-- [#15127](https://github.com/ocaml/ocaml/pull/15127) (5.6): a memory leak
-  when a size class has no live block to move.
+  overflow.
 
 ## When compaction runs
 
@@ -59,7 +57,7 @@ the primitive behind `Gc.compact`, finishes three major cycles, like
 ```
 
 The flag travels through [`caml_finish_major_cycle`](sym:caml_finish_major_cycle)
-and the major slice to [`stw_try_cycle_all_domains`](sym:stw_try_cycle_all_domains),
+and the major slice to [`stw_cycle_all_domains`](sym:stw_cycle_all_domains),
 which calls the compactor when the cycle ends. A comment there anticipates
 compacting "if the heap overhead is too high" in some future version.
 Nothing does so today: every other caller of `caml_finish_major_cycle`
@@ -71,7 +69,7 @@ Gc.full_major runs three cycles]).
 
 ## Preconditions
 
-[`stw_try_cycle_all_domains`](sym:stw_try_cycle_all_domains) ends a major
+[`stw_cycle_all_domains`](sym:stw_cycle_all_domains) ends a major
 cycle (see [Chapter 8](08-major-gc.md)). Every domain runs it, in a
 stop-the-world section, and by the time it calls
 [`caml_compact_heap`](sym:caml_compact_heap):
@@ -82,10 +80,12 @@ stop-the-world section, and by the time it calls
    cycle that just ended;
 3. every domain has called [`caml_cycle_heap`](sym:caml_cycle_heap), so
    all of its pools are on its `unswept_avail` and `unswept_full` lists,
-   its `free.lists` cache is empty, and all orphaned pools have been
-   adopted (see [The major heap](07-major-heap.md#orphaned-pools));
-4. no orphaned ephemerons remain, because the cycle could not end
-   otherwise, and the mark stacks are empty.
+   and all orphaned pools have been adopted (see
+   [The major heap](07-major-heap.md#orphaned-pools));
+4. no orphaned ephemerons remain, and the mark stacks are empty. A forced
+   cycle ends inside the STW section of `caml_finish_major_cycle`: its
+   completion test found no orphaned work, and no domain can orphan
+   anything while every domain is in the section.
 
 The debug runtime checks most of these at the start of the compactor.
 

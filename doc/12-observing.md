@@ -32,14 +32,14 @@ At start-up [`caml_parse_ocamlrunparam`](sym:caml_parse_ocamlrunparam) reads
 the environment variable `OCAMLRUNPARAM` (or `CAMLRUNPARAM` if the first is
 unset) into a static `struct caml_params`, exported read-only as
 [`caml_params`](src:runtime/startup_aux.c#text=const struct caml_params* const caml_params = &params;). The string is a comma-separated list of
-items, each a letter followed by `=value`.
-[`caml_parse_startup_params`](sym:caml_parse_startup_params) dispatches on the
+items, each a letter followed by `=value`. The function dispatches on the
 letter and calls [`scanmult`](sym:scanmult), which accepts decimal or `0x`
 hexadecimal and an optional `k`, `M` or `G` multiplier (powers of 1024).
 Unknown letters are skipped silently. The defaults are filled in first by
-[`caml_init_startup_params`](sym:caml_init_startup_params), from constants in
+[`init_startup_params`](sym:init_startup_params), from constants in
 [`runtime/caml/config.h`](src:runtime/caml/config.h) and
-[`runtime/caml/domain.h`](src:runtime/caml/domain.h).
+[`runtime/caml/domain.h`](src:runtime/caml/domain.h), and the value of `d`
+is checked at the end.
 
 [`caml_init_gc`](sym:caml_init_gc) then copies the parameters into the
 variables the collector actually reads. Most of these are process-wide
@@ -65,16 +65,16 @@ non-default GC tweaks. Its `s=` item is the *calling* domain's minor heap size.
 | `n` | `custom_minor_max_size` | [`Custom_minor_max_bsz_def`](sym:Custom_minor_max_bsz_def) = 70000 bytes | `caml_custom_minor_max_bsz` | global | Custom blocks holding more than this are allocated directly in the major heap. |
 | `l` | `stack_limit` | [`Max_stack_def`](sym:Max_stack_def) = 128M words | `caml_max_stack_wsize` | global | Maximum size of any fiber stack. |
 | `v` | `verbose` | 0 (debug runtime: `0x3f`) | [`caml_verb_gc`](sym:caml_verb_gc) | global | Bit set of message classes; see [GC messages](#gc-messages-the-v-flags). |
-| `d` | none | [`Max_domains_def`](sym:Max_domains_def) = 128 on 64-bit, 16 on 32-bit | `caml_params->max_domains` | start-up only | Must be between 1 and [`Max_domains_max`](sym:Max_domains_max) = 4096 ([`caml_validate_startup_params`](sym:caml_validate_startup_params)). Sizes the minor-heap reservation, the statistics array and the runtime-events file. |
+| `d` | none | [`Max_domains_def`](sym:Max_domains_def) = 128 on 64-bit, 16 on 32-bit | `caml_params->max_domains` | start-up only | Must be between 1 and [`Max_domains_max`](sym:Max_domains_max) = 4096 (checked in [`caml_parse_ocamlrunparam`](sym:caml_parse_ocamlrunparam)). Sizes the minor-heap reservation, the statistics array and the runtime-events file. |
 | `e` | none | [`Default_runtime_events_log_wsize`](sym:Default_runtime_events_log_wsize) = 16 | `caml_params->runtime_events_log_wsize` | start-up only | Each domain's event ring holds 2^e words. |
 | `V` | none | 0 | `caml_params->verify_heap` | start-up only | Heap verification; see [below](#heap-verification). |
 | `c` | none | 0 | `caml_params->cleanup_on_exit` | start-up only | Shut the runtime down and free its memory at exit ([#12964](https://github.com/ocaml/ocaml/pull/12964)). |
 | `X`*name* | `Gc.Tweak` | per tweak | the tweak's own global | global | See [GC tweaks](#gc-tweaks). |
 
 The remaining letters are not about memory management: `b` (backtraces), `p`
-(parser trace), `R` (hash-table randomisation), `S` (system stack size of new
-threads, default [`Sys_stack_def`](sym:Sys_stack_def) = 0, meaning the system
-default), `t` (trace level, debug runtime only) and `W` (runtime warnings).
+(parser trace), `R` (hash-table randomisation, read by the standard library
+rather than the runtime), `t` (trace level, debug runtime only) and `W`
+(runtime warnings).
 
 Four `Gc.control` fields describe the OCaml 4 free-list allocator and have no
 meaning in OCaml 5: `major_heap_increment`, `max_overhead`,
@@ -185,9 +185,9 @@ the bookkeeping). If `f` raises, [`caml_ml_gc_ramp_up`](sym:caml_ml_gc_ramp_up)
 resumes the suspended work before re-raising.
 
 Only the allocation term of pacing is suspended. Work driven by custom blocks
-(`caml_alloc_dependent_memory`, `caml_adjust_gc_speed`) is still charged. Which
-allocations count is also narrower than it looks; see
-[Open questions](#open-questions).
+(`caml_alloc_dependent_memory`, `caml_adjust_gc_speed`) is still charged.
+Both direct major allocations and promotions go through
+`caml_update_major_allocated_words`, so both are suspended.
 
 ## Statistics
 
@@ -208,22 +208,26 @@ copies:
   refreshes a domain's entry inside STW sections only: at the end of every
   minor collection (in [`caml_empty_minor_heap_promote`](sym:caml_empty_minor_heap_promote))
   and when a major cycle ends, after any compaction (in
-  [`stw_try_cycle_all_domains`](sym:stw_try_cycle_all_domains),
+  [`stw_cycle_all_domains`](sym:stw_cycle_all_domains),
   [#12850](https://github.com/ocaml/ocaml/pull/12850)).
 - **Orphaned statistics** belong to domains that have terminated. Heap
   statistics move to the global pool list with the domain's pools, in
-  [`caml_orphan_shared_heap`](sym:caml_orphan_shared_heap). Allocation
-  statistics move to `orphaned_alloc_stats` under a mutex, in
-  [`caml_orphan_alloc_stats`](sym:caml_orphan_alloc_stats)
-  ([#15092](https://github.com/ocaml/ocaml/pull/15092) fixed their loss).
+  [`caml_orphan_shared_heap`](sym:caml_orphan_shared_heap). For allocation
+  statistics there is a global `orphaned_alloc_stats`, protected by a mutex,
+  and a function to fill it,
+  [`caml_orphan_alloc_stats`](sym:caml_orphan_alloc_stats), but
+  `caml_domain_terminate` never calls it.
 
 A terminating domain must not be counted twice: once in its sample and once in
 the orphans. So while `terminating` is set, `caml_collect_gc_stats_sample_stw`
 *clears* the domain's sample instead of refreshing it
-([#12597](https://github.com/ocaml/ocaml/pull/12597)). Orphaning at that point
-would be too early, because the domain can still allocate (for example, while
-running finalisers) before it leaves the STW set. The cleared sample also lets a
-later domain that reuses the index start from zero.
+([#12597](https://github.com/ocaml/ocaml/pull/12597)), expecting the domain to
+orphan its statistics later. Heap statistics are orphaned; allocation
+statistics are not. They stay in the `stat_*` fields of the
+`caml_domain_state`, which is kept for the next domain created in the same
+slot: until such a domain exists, the terminated domain's allocation is missing
+from the totals, and afterwards the new domain's counters start from the old
+values. This is a known bug, fixed after 5.5.
 
 ### What the `Gc` functions return
 
@@ -238,7 +242,7 @@ view. It sums, in order:
 | Function | Implementation | What it sees |
 |---|---|---|
 | `Gc.quick_stat` | [`caml_gc_quick_stat`](sym:caml_gc_quick_stat) | `caml_compute_gc_stats`, plus the global counters [`caml_major_cycles_completed`](sym:caml_major_cycles_completed), [`caml_minor_collections_count`](sym:caml_minor_collections_count), [`caml_compactions_count`](sym:caml_compactions_count). Other domains as of their last minor GC or cycle end. |
-| `Gc.stat` | [`caml_gc_stat`](sym:caml_gc_stat) | Runs a full major GC (three cycles, see Note [Why Gc.full_major runs three cycles]) and then `quick_stat`. Deprecated in favour of writing those two calls ([#12023](https://github.com/ocaml/ocaml/pull/12023)). |
+| `Gc.stat` | [`caml_gc_stat`](sym:caml_gc_stat) | Runs a full major GC (three cycles, see Note [Why Gc.full_major runs three cycles]) and then `quick_stat`. |
 | `Gc.counters` | [`caml_gc_counters`](sym:caml_gc_counters) | The calling domain's live counters only, plus words allocated since its last minor GC and since its last major slice. |
 | `Gc.minor_words` | [`caml_gc_minor_words_unboxed`](sym:caml_gc_minor_words_unboxed) | The calling domain only, including the current minor heap. |
 | `Gc.allocated_bytes` | `Gc.counters` in OCaml | The calling domain only. |
@@ -256,11 +260,9 @@ Two further approximations:
 - Maxima cannot be summed, but `caml_compute_gc_stats` sums per-domain
   `pool_max_words` and `large_max_words`; its comment calls this "completely
   wrong". `top_heap_words` is therefore an upper bound on the true peak.
-- When a domain terminates there is a short window, after it has left the STW
-  set and before `caml_orphan_alloc_stats` in
-  [`caml_domain_terminate`](sym:caml_domain_terminate), in which its
-  allocation statistics are in neither its (cleared) sample nor the orphans.
-  A concurrent `quick_stat` can see the totals drop and then recover.
+- A terminated domain's allocation statistics are missing from the totals,
+  as described above, so the program-wide `minor_words`, `promoted_words`
+  and `major_words` can drop when a domain terminates.
 
 ### The fields of `Gc.stat` in OCaml 5
 
@@ -322,7 +324,7 @@ The runtime emits four kinds of message:
 - **counters**: a value of [`ev_runtime_counter`](sym:ev_runtime_counter) with a
   64-bit payload ([`caml_ev_counter`](sym:caml_ev_counter));
 - **lifecycle** events: ring start, stop, pause and resume, domain spawn and
-  terminate, fork, process creation ([`caml_ev_lifecycle`](sym:caml_ev_lifecycle));
+  terminate, fork ([`caml_ev_lifecycle`](sym:caml_ev_lifecycle));
 - **allocation histograms** (`EV_ALLOC`), only in the instrumented runtime; see
   [below](#runtime-variants).
 
@@ -344,7 +346,7 @@ Spans nest. The "Where" column names the function that emits the span.
 | `EV_MAJOR_MARK_OPPORTUNISTIC` | [`caml_do_opportunistic_major_slice`](src:runtime/minor_gc.c#text=(caml_domain_state* domain_state, void* unused)) (only if `v` has `0x40`), [`caml_mark_roots_stw`](sym:caml_mark_roots_stw) | Major work done while waiting in an STW section. |
 | `EV_MAJOR_MARK_ROOTS`, `EV_MAJOR_MEMPROF_ROOTS` | [`caml_mark_roots_stw`](sym:caml_mark_roots_stw) | Marking roots when marking starts (see Note [Roots at the start of marking]). |
 | `EV_MAJOR_GC_PHASE_CHANGE` | [`stw_try_complete_gc_phase`](sym:stw_try_complete_gc_phase) | The STW section that moves to the next major phase. |
-| `EV_MAJOR_GC_CYCLE_DOMAINS` | [`stw_try_cycle_all_domains`](sym:stw_try_cycle_all_domains) | The STW section that ends a major cycle; contains `EV_MAJOR_MEMPROF_CLEAN` and `EV_MAJOR_GC_STW` (colour rotation, verification, compaction, statistics). See Note [Ending a major cycle]. |
+| `EV_MAJOR_GC_CYCLE_DOMAINS` | [`stw_cycle_all_domains`](sym:stw_cycle_all_domains) | The STW section that ends a major cycle; contains `EV_MAJOR_MEMPROF_CLEAN` and `EV_MAJOR_GC_STW` (colour rotation, verification, compaction, statistics). See Note [Ending a major cycle]. |
 | `EV_MAJOR_FINISH_CYCLE` | [`stw_finish_major_cycle`](sym:stw_finish_major_cycle) | A forced end of cycle (`Gc.major`, `Gc.full_major`, ...). |
 | `EV_MAJOR_FINISH_MARKING`, `EV_MAJOR_FINISH_SWEEPING` | [`caml_finish_marking`](sym:caml_finish_marking), [`caml_finish_sweeping`](sym:caml_finish_sweeping) | Running marking or sweeping to completion on this domain. |
 | `EV_COMPACT` | [`caml_compact_heap`](sym:caml_compact_heap) | Compaction; contains `EV_COMPACT_EVACUATE`, `EV_COMPACT_FORWARD`, `EV_COMPACT_RELEASE`. See [Chapter 11](11-compaction.md). |
@@ -355,7 +357,7 @@ Spans nest. The "Where" column names the function that emits the span.
 | `EV_INTERRUPT_REMOTE` | [`caml_handle_gc_interrupt`](sym:caml_handle_gc_interrupt) | Handling interrupts queued by other domains. |
 | `EV_DOMAIN_RESIZE_HEAP_RESERVATION` | [`domain_resize_heaps_reservation_from_stw_single`](sym:domain_resize_heaps_reservation_from_stw_single) | Remapping the minor-heap reservation. |
 | `EV_DOMAIN_CONDITION_WAIT` | [`caml_ml_condition_wait`](sym:caml_ml_condition_wait) | Blocked in `Condition.wait` (useful to explain gaps). |
-| `EV_EXPLICIT_GC_SET`, `_STAT`, `_MINOR`, `_MAJOR`, `_FULL_MAJOR`, `_MAJOR_SLICE`, `_COMPACT`, `_RAMP_UP` | [`caml_gc_set`](sym:caml_gc_set), [`caml_gc_stat`](sym:caml_gc_stat), [`caml_gc_minor`](sym:caml_gc_minor), [`gc_major_res`](sym:gc_major_res), [`gc_full_major_res`](sym:gc_full_major_res), [`caml_gc_major_slice`](sym:caml_gc_major_slice), [`caml_gc_compaction`](sym:caml_gc_compaction), [`caml_gc_ramp_up`](sym:caml_gc_ramp_up) | The corresponding `Gc` function. |
+| `EV_EXPLICIT_GC_SET`, `_STAT`, `_MINOR`, `_MAJOR`, `_FULL_MAJOR`, `_MAJOR_SLICE`, `_COMPACT` | [`caml_gc_set`](sym:caml_gc_set), [`caml_gc_stat`](sym:caml_gc_stat), [`caml_gc_minor`](sym:caml_gc_minor), [`gc_major_res`](sym:gc_major_res), [`gc_full_major_res`](sym:gc_full_major_res), [`caml_gc_major_slice`](sym:caml_gc_major_slice), [`caml_gc_compaction`](sym:caml_gc_compaction) | The corresponding `Gc` function. |
 
 Because the stream is per domain, STW behaviour is read by lining up rings:
 the `EV_STW_API_BARRIER` spans of the domains that arrived early show how
@@ -371,16 +373,15 @@ blocking section (Note [Backup threads]) writes to that domain's ring.
 | `EV_C_FORCE_MINOR_SET_MINOR_HEAP_SIZE` | [`caml_set_minor_heap_size`](sym:caml_set_minor_heap_size) | 1 per resize. |
 | `EV_C_FORCE_MINOR_MEMPROF` | [`caml_memprof_sample_young`](sym:caml_memprof_sample_young) | 1 when memprof forced a minor GC. |
 | `EV_C_MINOR_PROMOTED`, `EV_C_MINOR_PROMOTED_WORDS` | [`caml_empty_minor_heap_promote`](sym:caml_empty_minor_heap_promote) | Bytes and words this domain promoted ([#14189](https://github.com/ocaml/ocaml/pull/14189) added the word versions). |
-| `EV_C_MINOR_ALLOCATED`, `EV_C_MINOR_ALLOCATED_WORDS` | [`caml_ev_minor_allocated`](sym:caml_ev_minor_allocated) | Bytes and words allocated in this domain's minor heap since its previous minor GC; also emitted once at exit by [`caml_do_exit`](sym:caml_do_exit) for the unflushed remainder. |
+| `EV_C_MINOR_ALLOCATED`, `EV_C_MINOR_ALLOCATED_WORDS` | [`caml_empty_minor_heap_promote`](sym:caml_empty_minor_heap_promote) | Bytes and words of this domain's minor heap used since its previous minor GC, headers included ([#14969](https://github.com/ocaml/ocaml/pull/14969), 5.5.1, fixed the units of the word version). |
 | `EV_C_REQUEST_MAJOR_ALLOC_SHR` | [`alloc_shr`](sym:alloc_shr) | 1 when direct major allocation since the last slice exceeded a fifth of the minor heap and requested a slice. |
 | `EV_C_REQUEST_MAJOR_ADJUST_GC_SPEED` | [`caml_adjust_gc_speed`](sym:caml_adjust_gc_speed) | 1 when out-of-heap resources requested a slice. |
 | `EV_C_REQUEST_MINOR_REALLOC_REF_TABLE`, `_EPHE_REF_TABLE`, `_CUSTOM_TABLE` | [`realloc_generic_table`](sym:realloc_generic_table) | 1 when a remembered-set table reached its threshold and requested a minor GC. |
-| `EV_C_MAJOR_HEAP_POOL_WORDS`, `_POOL_LIVE_WORDS`, `_LARGE_WORDS`, `_POOL_FRAG_WORDS`, `_POOL_LIVE_BLOCKS`, `_LARGE_BLOCKS` | [`stw_try_cycle_all_domains`](sym:stw_try_cycle_all_domains) | This domain's heap statistics at the end of each cycle ([#11919](https://github.com/ocaml/ocaml/pull/11919)). |
-| `EV_C_MAJOR_HEAP_WORDS`, `EV_C_MAJOR_ALLOCATED_WORDS`, `EV_C_MAJOR_DIRECT_ALLOCATED_WORDS`, `EV_C_MAJOR_SUSPENDED_ALLOCATED_WORDS`, `EV_C_MAJOR_RESUMED_ALLOCATED_WORDS` | [`update_major_slice_work`](sym:update_major_slice_work) | Pacing inputs for this slice ([#15001](https://github.com/ocaml/ocaml/pull/15001) added the last three). |
+| `EV_C_MAJOR_HEAP_POOL_WORDS`, `_POOL_LIVE_WORDS`, `_LARGE_WORDS`, `_POOL_FRAG_WORDS`, `_POOL_LIVE_BLOCKS`, `_LARGE_BLOCKS` | [`stw_cycle_all_domains`](sym:stw_cycle_all_domains) | This domain's heap statistics at the end of each cycle ([#11919](https://github.com/ocaml/ocaml/pull/11919)). |
+| `EV_C_MAJOR_HEAP_WORDS`, `EV_C_MAJOR_ALLOCATED_WORDS` | [`update_major_slice_work`](sym:update_major_slice_work) | Pacing inputs for this slice. Direct, suspended and resumed allocations have no counter of their own. |
 | `EV_C_MAJOR_ALLOCATED_WORK`, `EV_C_MAJOR_DEPENDENT_WORK`, `EV_C_MAJOR_EXTRA_WORK`, `EV_C_MAJOR_WORK_COUNTER`, `EV_C_MAJOR_ALLOC_COUNTER`, `EV_C_MAJOR_SLICE_TARGET`, `EV_C_MAJOR_SLICE_BUDGET` | same | Pacing outputs: work owed by each source, the two global counters, and this slice's target and budget ([#13364](https://github.com/ocaml/ocaml/pull/13364)). |
-| `EV_C_MAJOR_SLICE_SWEEP_WORK`, `_MARK_WORK`, `_EPHE_MARK_WORK`, `_EPHE_SWEEP_WORK` | [`major_collection_slice`](sym:major_collection_slice) | Work done in this slice, in words, when non-zero ([#15285](https://github.com/ocaml/ocaml/pull/15285)). |
 
-The pacing and per-slice counters are emitted only when the slice logs events,
+The pacing counters are emitted only when the slice logs events,
 so opportunistic slices contribute them only if `v` has `0x40`. That guard
 exists because opportunistic slices run in tight loops while a domain waits,
 and would otherwise flood the ring. The meaning of each counter is also
@@ -427,7 +428,7 @@ linked.
 |---|---|---|---|
 | normal | `libcamlrun`, `libasmrun` | | default |
 | **debug runtime** | `libcamlrund`, `libasmrund`, `ocamlrund` | `-DDEBUG` | `-runtime-variant d`, or `runtime/ocamlrund` for bytecode |
-| **instrumented runtime** | `libcamlruni`, `libasmruni`, `ocamlruni` | `-DCAML_INSTR` | `-runtime-variant i`; needs `configure --enable-instrumented-runtime` |
+| **instrumented runtime** | `libcamlruni`, `libasmruni`, `ocamlruni` | `-DCAML_INSTR` | `-runtime-variant i`; built by default where the platform has a suitable clock (`--enable-instrumented-runtime` makes it mandatory) |
 
 The **debug runtime** turns on [`CAMLassert`](sym:CAMLassert), which otherwise
 compiles to nothing; a failed assertion calls
@@ -440,8 +441,8 @@ below. [`runtime/HACKING.adoc`](src:runtime/HACKING.adoc) gives the commands
 for building a test program against the debug runtime in a development tree.
 
 In OCaml 5 the **instrumented runtime** only adds the allocation histograms:
-`CAML_EV_ALLOC` in [`caml_shared_try_alloc`](sym:caml_shared_try_alloc) and
-in promotion counts major allocations by size into buckets, and one domain
+`CAML_EV_ALLOC` in [`caml_shared_try_alloc`](sym:caml_shared_try_alloc)
+counts major allocations, direct and by promotion, by size into buckets, and one domain
 flushes them as an `EV_ALLOC` event at the end of each major cycle
 ([`caml_ev_alloc_flush`](sym:caml_ev_alloc_flush)). The OCaml 4 instrumented
 runtime's other timing probes were replaced by runtime events.
@@ -505,7 +506,7 @@ in the normal runtime they cost time but detect nothing: use them with the
 debug runtime.
 
 **Reachability check.** In the STW section that ends a major cycle,
-[`stw_try_cycle_all_domains`](sym:stw_try_cycle_all_domains) calls
+[`stw_cycle_all_domains`](sym:stw_cycle_all_domains) calls
 [`caml_verify_heap_from_stw`](sym:caml_verify_heap_from_stw) on every domain,
 after the colours have been rotated and before the domain's pools are cycled
 (`caml_cycle_heap`), followed by a barrier. The function walks the heap
@@ -573,16 +574,14 @@ Some testsuite directories that exercise the collector:
 
 | Directory | What it covers |
 |---|---|
-| `testsuite/tests/parallel` | Domains under GC load: spawn and join while collecting (`domain_parallel_spawn_burn*.ml`, including `Gc.set` races), backup threads, `max_domains`, and `domain_terminate_stats.ml` for statistics invariants across termination. |
+| `testsuite/tests/parallel` | Domains under GC load: spawn and join while collecting (`domain_parallel_spawn_burn*.ml`, including `Gc.set` races), backup threads, `max_domains`. |
 | `testsuite/tests/weak-ephe-final` | Weak arrays, ephemerons and finalisers, sequential and parallel (`*_par*.ml`). |
 | `testsuite/tests/gc-roots` | Global roots, including registration from several domains. |
 | `testsuite/tests/compaction` | `Gc.compact`: cycle counts, many domains, the pool free list. |
-| `testsuite/tests/misc` | `gctweaks.ml`, `gc_mark_stack_overflow.ml`, `gc_mark_stack_large_entries.ml`, `pool_fragment.ml`, `darkening_work.ml` (write-barrier work is counted), `major_slice_progress.ml`, and classic allocation-heavy benchmarks. |
-| `testsuite/tests/lib-runtime-events` | The event transport and its counters, including `test_gc_stats_match.ml` (counters against `Gc` statistics) and `test_instrumented.ml`. |
-| `testsuite/tests/gc-rates` | `gcrate.ml` measures mark, sweep, promotion and compaction rates from the event stream. |
+| `testsuite/tests/misc` | `gctweaks.ml`, `gc_mark_stack_overflow.ml`, `darkening_work.ml` (write-barrier work is counted), `gcwords.ml`, and classic allocation-heavy benchmarks. |
+| `testsuite/tests/lib-runtime-events` | The event transport and its counters, including `test_caml_counters.ml`, `test_dropped_events.ml` and `test_instrumented.ml`. |
 | `testsuite/tests/statmemprof` | Memprof sampling across minor and major allocation, promotion and domains. |
 | `testsuite/tests/lazy`, `testsuite/tests/effects`, `testsuite/tests/callback` | Lazy values, fibers and C callbacks interacting with minor and major GC. |
-| `testsuite/tests/tool-OCAMLRUNPARAM` | Parsing of `OCAMLRUNPARAM`. |
 
 ## Changes since the paper
 
@@ -600,24 +599,16 @@ Some testsuite directories that exercise the collector:
 - **Paper:** no tracing facility. **Now:** runtime events
   ([#10964](https://github.com/ocaml/ocaml/pull/10964)), with user-defined events
   ([#11474](https://github.com/ocaml/ocaml/pull/11474)) and counters added over
-  later releases for heap size, pacing and per-slice work.
+  later releases for heap size and pacing.
 - **Paper:** not covered. **Now:** statistics are per domain and combined at
   STW boundaries ([#11008](https://github.com/ocaml/ocaml/pull/11008),
   [#11047](https://github.com/ocaml/ocaml/pull/11047)), with later fixes for
-  termination ([#12597](https://github.com/ocaml/ocaml/pull/12597),
-  [#15092](https://github.com/ocaml/ocaml/pull/15092)) and freshness after
+  termination ([#12597](https://github.com/ocaml/ocaml/pull/12597)) and
+  freshness after
   compaction ([#12850](https://github.com/ocaml/ocaml/pull/12850)).
 
 ## Open questions
 
-- Since [#14571](https://github.com/ocaml/ocaml/pull/14571) ("Faster minor
-  GC"), promotion adds its words to `allocated_words` in one batch at the end
-  of [`caml_empty_minor_heap_promote`](sym:caml_empty_minor_heap_promote),
-  bypassing `caml_update_major_allocated_words`. Promoted words are therefore
-  never counted as suspended during a ramp-up phase; only direct major
-  allocations (`caml_alloc_shr`, unmarshalling) are. Before that change
-  promotion went through the same function. Whether this is intended is not
-  recorded.
 - [`gc_full_major_res`](sym:gc_full_major_res) returns early when a
   finaliser raises, without emitting the end of its
   `EV_EXPLICIT_GC_FULL_MAJOR` span, so a consumer sees an unmatched begin.
@@ -637,7 +628,7 @@ Some testsuite directories that exercise the collector:
 - Note [Stop-the-world sections] (domain.c): what the `EV_STW_*` spans measure.
 - Note [Backup threads] (domain.c): why a blocked domain's ring can still
   receive events.
-- Note [Domain termination] (domain.c): when a terminating domain's statistics
-  are orphaned.
+- Note [Domain termination] (domain.c): what a terminating domain hands over,
+  including its statistics.
 - Note [Pool lists and sweeping] (shared_heap.c): the lists that `verify_swept`
   and `ocaml find` walk.

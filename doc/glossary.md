@@ -112,7 +112,7 @@ Each entry links to the chapter that defines the term.
 
 **root** — A location outside the heap being collected from which objects in it can be reached. ([Chapter 1](01-overview.md))
 
-**round** — One global pass of ephemeron marking; a new one starts when the last domain with marking work finishes. ([Chapter 9](09-weak-final-lazy.md))
+**round** — One global pass of ephemeron marking (an *ephemeron cycle* in the code); a new one starts whenever a domain empties its mark stack. ([Chapter 9](09-weak-final-lazy.md))
 
 **safepoint** — An allocation or poll at which a domain may enter the runtime and take part in a collection. ([Chapter 4](04-allocation.md))
 

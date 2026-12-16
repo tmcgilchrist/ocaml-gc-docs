@@ -236,7 +236,8 @@ fields":
 - A **finaliser** is a function registered with `Gc.finalise` or
   `Gc.finalise_last`, called when its value becomes unreachable.
 - **Lazy values** change tag when forced, which races with the marker.
-  Both sides use compare-and-swap on the header.
+  The mutator and the marking loop both use compare-and-swap on the
+  header.
 - **Custom blocks** may carry C finalisers, and they report out-of-heap
   memory that speeds up the collector.
 

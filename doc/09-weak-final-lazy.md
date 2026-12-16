@@ -58,10 +58,9 @@ physically equal to `key`. The runtime still provides mutable primitives
 on). `Weak` and `Obj.Ephemeron` expose them directly, and `K1.make` is
 itself written with them. The collector must therefore support arbitrary
 reads and writes of keys and data at any point of the cycle. The
-`get_copy` variants, which used to copy the value out, are now aliases of
-the plain getters: copying a continuation was unsafe
-([#14988](https://github.com/ocaml/ocaml/pull/14988)), and they are
-deprecated ([#15064](https://github.com/ocaml/ocaml/pull/15064)).
+`get_copy` variants ([`ephe_get_field_copy`](sym:ephe_get_field_copy))
+return a shallow copy of a key or the data instead of the value itself,
+darkening the fields they copy; custom blocks are not copied.
 
 ## 9.2 Per-domain ephemeron lists
 
@@ -76,8 +75,10 @@ reached through `Caml_state->ephe_info`:
   marking started;
 - the **todo list** holds ephemerons still to be decided (during
   marking) or still to be cleaned (during `Phase_sweep_ephe`);
-- `round` and `cursor` record this domain's progress in ephemeron
-  marking (next section).
+- `cycle` and `cursor` record this domain's progress in ephemeron
+  marking (next section);
+- `must_sweep_ephe` records that the domain has yet to prepare its lists
+  for cleaning in this cycle ([9.4](#94-cleaning-in-phase_sweep_ephe)).
 
 The lists are threaded through field 0 of the ephemerons themselves.
 New ephemerons go on the live list. When marking starts,
@@ -101,11 +102,13 @@ the live list. Ephemerons with an unmarked key stay on the todo list.
 
 Marking a data value can mark keys of other ephemerons, on this domain
 or on another. One pass is therefore not enough, and ephemeron marking
-proceeds in global **rounds**. The state is
-[`ephe_round_info`](sym:ephe_round_info), updated under `ephe_lock` or
-inside a barrier:
+proceeds in global **rounds**, which the code calls *ephemeron cycles*.
+The state is
+[`ephe_cycle_info`](src:runtime/major_gc.c#text=static struct ephe_cycle_info_t),
+updated under `ephe_lock` or inside a barrier:
 
-- `round`, the current round number, set to 1 when marking starts;
+- `ephe_cycle`, the current round number, set to 1 at the start of each
+  major cycle;
 - `num_domains_todo`, the number of domains whose todo list is not
   empty. A domain whose list empties leaves the protocol for the rest of
   the cycle ([`ephe_todo_list_emptied`](sym:ephe_todo_list_emptied));
@@ -113,22 +116,24 @@ inside a barrier:
   whole todo list in the current round and finished with an empty mark
   stack ([`record_ephe_marking_done`](sym:record_ephe_marking_done)).
 
-A new round begins in [`ephe_next_round`](sym:ephe_next_round), which
-resets `num_domains_done` to 0 and increments `round`. It is called by
-[`mark`](sym:runtime/major_gc.c:mark) in the domain that empties its
-mark stack while `num_domains_to_mark` is 1, that is, by the *last*
-domain to finish marking, and before that domain decrements the counter.
-So no domain can observe "all marking finished" together with a stale
-round. A slice runs `ephe_mark` only when its todo list is not empty and
-the global round is ahead of the domain's own `round`.
+A new round begins in [`ephe_next_cycle`](sym:ephe_next_cycle), which
+resets `num_domains_done` to 0 and increments `ephe_cycle`. It is called
+by [`mark`](sym:runtime/major_gc.c:mark) in every domain that empties
+its mark stack, before that domain sets `marking_done` and decrements
+`num_domains_to_mark`. So no domain can observe "all marking finished"
+together with a stale round. `ephe_todo_list_emptied` also starts a new
+round, so that a domain leaving the protocol need not work out whether it
+has already been counted in `num_domains_done`. A slice runs `ephe_mark`
+only when its todo list is not empty and the global round is ahead of the
+domain's own `cycle`.
 
 Any darkening, by the collector, the write barrier, or an ephemeron
 getter ([9.5](#95-ephemerons-and-the-mutator)), goes through
 [`caml_darken`](sym:caml_darken). On a domain that had finished marking,
 it increments `num_domains_to_mark` and clears the domain's
-`marking_done` flag. When that new marking ends, the last domain to
-finish starts another round, which invalidates every domain's "done" for
-the previous one. Ephemeron marking is therefore complete when
+`marking_done` flag. When that new marking ends, the domain starts
+another round, which invalidates every domain's "done" for the previous
+one. Ephemeron marking is therefore complete when
 
 ```text
 num_domains_to_mark == 0  &&  num_domains_done == num_domains_todo
@@ -144,52 +149,40 @@ work at any moment before it stops (Note [Termination detection]). A
 round needs new marking work, which marks at least one block, so the
 process terminates.
 
-Two details keep the number of rounds small. When `ephe_mark` darkens a
-data value, it immediately marks what the value reaches, as far as the
-budget allows (`mark(budget, MARK_NO_FINISH)`), so ephemerons later in
-the same list whose keys become marked succeed in the same round
-([#14688](https://github.com/ocaml/ocaml/pull/14688)). And because
-`ephe_mark` reverses the list onto the live list and
-[`ephe_sweep`](sym:ephe_sweep) reverses it again, ephemerons end up
-sorted in the order in which their data was found alive. In a stable
-program one round usually suffices. A per-domain `cursor` lets a walk
-stop when the slice budget runs out and resume in the next slice, if the
-round has not changed.
+When `ephe_mark` darkens a data value, it only pushes it on the mark
+stack; the slice then goes back to ordinary marking before the domain can
+record the round as done. A per-domain `cursor` lets a walk stop when
+the slice budget runs out and resume in the next slice, if the round has
+not changed.
 
-Ephemeron marking also continues in `Phase_mark_final`
-([`caml_ephe_marking_ongoing`](sym:caml_ephe_marking_ongoing)), because
-darkening `Gc.finalise` values there may mark keys
-([9.8](#98-finalisers)). The protocol is summarised in Note [Ephemeron
-marking rounds].
+Ephemeron marking also continues in `Phase_mark_final` (a slice marks
+ephemerons in every phase but `Phase_sweep_ephe`), because darkening
+`Gc.finalise` values there may mark keys ([9.8](#98-finalisers)). The
+protocol is summarised in Note [Ephemeron marking rounds].
 
 **Comparison with the paper.** Figure 7 of the paper increments
 `gEpheRound` and resets `gNumDomsMarkedEphe` *whenever a domain empties
 its mark stack* (lines 8–9), and completes when `gNumDomsMarkedEphe`
-reaches `gNumDoms`. The idea of rounds without synchronisation between
-them, and the final re-check in a barrier, are unchanged. Three things
-differ:
+reaches `gNumDoms`. The code does the same: rounds without
+synchronisation between them, started by every domain that finishes
+marking, and the final re-check in a barrier. Two things differ:
 
-- A round begins only when *all* domains have finished marking
-  ([#14774](https://github.com/ocaml/ocaml/pull/14774)). In the paper's
-  scheme a domain that finishes early starts a round that other domains
-  join while their marking is incomplete, and each further domain that
-  finishes starts yet another one.
 - The count is over domains with a non-empty todo list, not over all
   domains, so domains without ephemerons never hold up termination.
-- Ephemeron marking is incremental within a round (the cursor), and data
-  is marked eagerly as described above. The term "round" itself
-  replaced "cycle" in the code in
-  [#13629](https://github.com/ocaml/ocaml/pull/13629).
+- Ephemeron marking is incremental within a round (the cursor).
 
 ## 9.4 Cleaning in Phase_sweep_ephe
 
 When marking (including ephemeron marking) is complete, the cycle enters
 `Phase_sweep_ephe`. At that point the set of marked objects is final:
 an UNMARKED object is dead. In the STW section that changes the phase,
-every domain appends its live list to its todo list
-([`prepare_for_ephe_sweeping`](sym:prepare_for_ephe_sweeping)), and
-`num_domains_to_ephe_sweep` is set to the number of domains.
-In its slices, each domain then runs [`ephe_sweep`](sym:ephe_sweep). An
+`num_domains_to_ephe_sweep` is set to the number of domains and every
+domain's `must_sweep_ephe` flag is set. In its first slice of the phase,
+each domain appends its live list to its todo list
+([`prepare_for_ephe_sweeping`](sym:prepare_for_ephe_sweeping)); the live
+list must be cleaned too, because a blit may have put unmarked keys into a
+live ephemeron. In its slices, each domain then runs
+[`ephe_sweep`](sym:ephe_sweep). An
 unmarked ephemeron is dead and is simply dropped from the list; the
 sweeper frees it in the next cycle. A marked one is cleaned by
 [`caml_ephe_clean`](sym:caml_ephe_clean), which replaces every unmarked
@@ -246,8 +239,8 @@ therefore cleans before it reads or writes. For a key,
 [`do_check_key_clean`](sym:do_check_key_clean) tests only that key and
 erases it (and the data) if it is dead. For the data, whose fate depends
 on every key, [`caml_ephe_clean`](sym:caml_ephe_clean) cleans the whole
-ephemeron. The blit primitives clean only what they need
-([#15033](https://github.com/ocaml/ocaml/pull/15033)).
+ephemeron. The blit primitives clean both ephemerons completely before
+copying.
 
 ## 9.6 Ephemerons at minor GC
 
@@ -323,12 +316,16 @@ lists according to the phase:
 
 It then appends its live list to a global orphan list. Another domain
 adopts it in [`adopt_orphaned_work`](sym:adopt_orphaned_work), which runs
-when roots are marked and at the start of every major slice. Every
-phase-completion predicate requires the orphan list to be empty, so
-orphaned ephemerons are always adopted within the cycle in which they
-were orphaned, while they are still MARKED (Note [Orphaned work never
-outlives a cycle]). The paper mentions only the global list; the forced
-marking and the cycle bound are later additions.
+when roots are marked and in every non-opportunistic slice once marking
+has started. Every phase-completion predicate requires the orphan list to
+be empty, so orphaned ephemerons are normally adopted within the cycle in
+which they were orphaned, while they are still MARKED. Because the end of
+the cycle does not re-check this (see [Chapter 8](08-major-gc.md#orphaned-work-and-domain-termination)),
+some may be left over the colour rotation; they are then adopted, UNMARKED,
+when the next cycle starts marking, and the sweeping done before
+orphaning in `Phase_sweep_ephe` keeps them clean meanwhile (Note
+[Orphaned work never outlives a cycle]). The paper mentions only the
+global list; the forced marking is a later addition.
 
 ## 9.8 Finalisers
 
@@ -493,21 +490,21 @@ initialisation use `Lazy.Mutexed`
 **The collector's side.** Tag and colour share the header word, so a
 marker that writes the colour with a plain store could overwrite a tag
 change made concurrently by `Lazy.force`, for example resurrecting
-`Lazy_tag` on a block already forced. [`mark_header`](sym:mark_header)
-therefore uses a CAS for `Lazy_tag` and `Forcing_tag` headers and
-retries with the new header on failure; other tags use a relaxed store.
-Since [#14816](https://github.com/ocaml/ocaml/pull/14816) every darkening
-path, including the write barrier's `caml_darken`, goes through
-`mark_header` (a regression in it was fixed by
-[#14856](https://github.com/ocaml/ocaml/pull/14856)). See Note [Marking
-lazy values].
+`Lazy_tag` on a block already forced. The marking loop
+([`do_some_marking`](sym:do_some_marking) and
+[`mark_slice_darken`](sym:mark_slice_darken)) therefore uses a CAS for
+`Lazy_tag` and `Forcing_tag` headers and retries with the new header on
+failure; other tags use a relaxed store.
+[`caml_darken`](sym:caml_darken), used for roots, by the write barrier
+and by ephemeron getters, uses a relaxed store whatever the tag, so a tag
+change that races with it can be lost; this known bug was fixed after
+5.5. See Note [Marking lazy values].
 
 **Short-circuiting.** A pointer to a `Forward_tag` block may be replaced
 by the block's field 0, saving an indirection. OCaml 5 does this in only
 two places:
 
-- the minor collector, in [`oldify_one`](sym:oldify_one), for one-word
-  `Forward_tag` blocks ([#14571](https://github.com/ocaml/ocaml/pull/14571));
+- the minor collector, in [`oldify_one`](sym:oldify_one);
 - the processing of ephemeron keys, in `ephe_mark` and `caml_ephe_clean`.
 
 The major marker never short-circuits, because it runs concurrently with
@@ -635,7 +632,7 @@ collection, at a point where the block's fate is final:
   becomes due for the promotion callback. Any other young tracked block is
   dead.
 - [`caml_memprof_after_major_gc`](sym:caml_memprof_after_major_gc) runs at
-  the end of the major cycle, inside `stw_try_cycle_all_domains`, before
+  the end of the major cycle, inside `stw_cycle_all_domains`, before
   the colours rotate. Marking is complete, so an UNMARKED tracked block is
   dead. The rotation will turn it into GARBAGE for the next sweep, so the
   entry is cleared before the block can be freed.
@@ -649,13 +646,10 @@ has the details.
 
 ## Changes since the paper
 
-- **Ephemeron rounds.** The paper starts a new round whenever a domain
-  empties its mark stack and counts all domains. The code starts one only
-  when every domain has finished marking
-  ([#14774](https://github.com/ocaml/ocaml/pull/14774)), counts only
-  domains with undecided ephemerons, marks incrementally with a cursor,
-  and marks preserved data eagerly
-  ([#14688](https://github.com/ocaml/ocaml/pull/14688)).
+- **Ephemeron rounds.** As in the paper, a new round starts whenever a
+  domain empties its mark stack. The paper counts all domains; the code
+  counts only domains with undecided ephemerons and marks incrementally
+  with a cursor.
 - **Phases.** The paper has `MARK` and `SWEEP_EPHE` and skips the latter
   without ephemerons. The code has four phases and always passes through
   `Phase_sweep_ephe`, which also detects `Gc.finalise_last` values.
@@ -667,7 +661,7 @@ has the details.
   and collected by the minor collector
   ([#13643](https://github.com/ocaml/ocaml/pull/13643)).
 - **Orphans.** Orphaned ephemerons are forced alive if marking is in
-  progress, and must be adopted within the cycle.
+  progress, and are normally adopted within the cycle.
 - **Finalisers.** `Gc.finalise` values are detected after the ephemeron
   fixpoint, not before ephemeron marking. Young `Gc.finalise_last` values
   can be finalised by the minor collector. Counters count down and can
@@ -676,8 +670,8 @@ has the details.
 - **Lazy values.** No domain identifier in field 0 and no
   `Lazy.try_force`; concurrent forcing raises `Undefined`. `Lazy.Mutexed`
   exists instead ([#14393](https://github.com/ocaml/ocaml/pull/14393)). The
-  marker's CAS covers every darkening path only since
-  [#14816](https://github.com/ocaml/ocaml/pull/14816).
+  marker's CAS on lazy headers is in the marking loop but not in
+  `caml_darken`.
 - **Short-circuiting.** The paper describes stock OCaml, where the
   collector may short-circuit any `Forward` pointer. In OCaml 5 only the
   minor collector and ephemeron key processing do.

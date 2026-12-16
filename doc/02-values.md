@@ -90,7 +90,7 @@ contents are not values; the collector never looks inside them. Below
 | Tag | Name | Collector's treatment |
 |---|---|---|
 | 0–243 | ordinary blocks (tuples, records, constructors, arrays) | scan every field |
-| 244 | [`Forcing_tag`](sym:Forcing_tag) | a lazy value being forced; scanned, but the marker uses a CAS on the header (Note [Marking lazy values]) |
+| 244 | [`Forcing_tag`](sym:Forcing_tag) | a lazy value being forced; scanned, but the marking loop uses a CAS on the header (Note [Marking lazy values]) |
 | 245 | [`Cont_tag`](sym:Cont_tag) | a continuation; marking it also scans the fiber stack it owns (Note [Continuation marking]) |
 | 246 | [`Lazy_tag`](sym:Lazy_tag) | an unforced lazy value; as `Forcing_tag` |
 | 247 | [`Closure_tag`](sym:Closure_tag) | scan only the environment, from `Start_env_closinfo` onwards; code pointers and the closure-info word are skipped |
