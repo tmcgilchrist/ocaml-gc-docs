@@ -82,8 +82,8 @@ stop-the-world section, and by the time it calls
    cycle that just ended;
 3. every domain has called [`caml_cycle_heap`](sym:caml_cycle_heap), so
    all of its pools are on its `unswept_avail` and `unswept_full` lists,
-   its `free.lists` cache is empty, and all orphaned pools have been
-   adopted (see [The major heap](07-major-heap.md#orphaned-pools));
+   and all orphaned pools have been adopted (see
+   [The major heap](07-major-heap.md#orphaned-pools));
 4. no orphaned ephemerons remain, because the cycle could not end
    otherwise, and the mark stacks are empty.
 

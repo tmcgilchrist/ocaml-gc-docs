@@ -250,17 +250,18 @@ When a domain has finished sweeping its pools, and marking has not
 started, it enters the **Idle sub-state**. This is not a phase; it is the
 branch of [`major_collection_slice`](sym:major_collection_slice) guarded by
 `sweeping_done && !caml_marking_started()`. An idle slice commits
-nominal work, consuming its budget without doing anything, until the
-global work counter reaches
+nominal work without doing anything: as much as the collector is behind
+(`alloc_counter` − `work_counter`), but no more than is left of the
+allowance that ends when the global work counter reaches
 [`work_counter_min_before_mark`](sym:work_counter_min_before_mark) (see
-[Pacing](#pacing)). It then calls
+[Pacing](#pacing)). When the allowance is used up, it calls
 [`request_mark_phase`](sym:request_mark_phase), which sets
-[`caml_gc_mark_phase_requested`](sym:caml_gc_mark_phase_requested). If it
-did no sweeping in this slice it also requests a minor collection, so that
-a program that does not allocate still reaches the next step. The Idle
-sub-state was added by [#14365](https://github.com/ocaml/ocaml/pull/14365)
-for small heaps, and [#15062](https://github.com/ocaml/ocaml/pull/15062)
-made idle work consume slice budget.
+[`caml_gc_mark_phase_requested`](sym:caml_gc_mark_phase_requested). The
+Idle sub-state was added by
+[#14365](https://github.com/ocaml/ocaml/pull/14365) for small heaps.
+Idle work is not limited by the slice's budget, and an explicit slice
+(`Gc.major_slice`) on a collector that is not behind commits none, so it
+makes no progress through the Idle sub-state.
 
 Marking begins at the next STW minor collection (see
 [The minor collector](06-minor-gc.md)). Its leader samples and clears
@@ -458,22 +459,22 @@ fields are credited as work.
 
 When the stack is full, [`realloc_mark_stack`](sym:realloc_mark_stack)
 decides between compressing and growing. If the stack, not counting its
-"large" entries (more than `BITS_PER_WORD` fields), is bigger than
+"large" entries (more than `BITS_PER_WORD` fields), is smaller than
 1/[`caml_mark_stack_prune_factor`](sym:caml_mark_stack_prune_factor)
-(default 32) of the domain's own heap,
+(default 32) of the domain's own heap, the stack grows: the part held by
+small entries doubles. Otherwise, or if the allocation fails,
 [`mark_stack_prune`](sym:mark_stack_prune) moves the small entries into
 the compressed stack and keeps the large ones, which are smaller as
-ranges. If that leaves the stack less than two-thirds full it stops;
-otherwise, and whenever the stack is below the bound, the stack grows by
-at least half. Running out of memory is fatal only if compression cannot
-free a single slot. Compression replaced an older overflow scheme in
+ranges. Compression replaced an older overflow scheme in
 [#11284](https://github.com/ocaml/ocaml/pull/11284), which also excluded
-large entries from the bound. Growing the stack when compression does not
-make room comes from
-[#15327](https://github.com/ocaml/ocaml/pull/15327), which fixed a stack
-overflow, and resulting memory corruption, when a domain with a small heap
-marked many large blocks from other domains' heaps: the bound is relative
-to the domain's own heap, but a domain marks blocks in every heap.
+large entries from the bound. The bound is relative to the domain's own
+heap, but a domain marks blocks in every heap, and nothing grows the stack
+when compression frees no slot. A domain with a small heap that marks many
+large blocks (more than 64 fields on 64-bit platforms) from other domains'
+heaps can therefore overflow its mark stack and corrupt memory. This is a
+known bug in 5.6; the development version after 5.6 fixes it by growing
+the stack whenever compression does not make room
+([#15327](https://github.com/ocaml/ocaml/pull/15327)).
 
 The compressed stack is consumed by `mark` when the stack proper is empty,
 one chunk at a time, through
@@ -749,8 +750,8 @@ for a chunk, does it, and commits it, until the answer is not positive.
   `work_counter_min_before_mark` is set to `work_counter` plus
   [`caml_small_heap_limit`](sym:caml_small_heap_limit) (default
   `Small_heap_limit_def`, 262144 units, tunable as the
-  `small_heap_limit` tweak). Idle work is committed only within slice
-  targets and budgets, so on a heap whose sweep takes less work than that,
+  `small_heap_limit` tweak). An idle slice commits no more work than the
+  collector is behind, so on a heap whose sweep takes less work than that,
   marking waits until the program has allocated enough to generate the
   difference: up to 64 Ki words at the default *o*. The documentation of
   `space_overhead` in `stdlib/gc.mli` describes the effect on small heaps.
@@ -953,7 +954,7 @@ memory needs a further collection; `stdlib/gc.mli` documents this. Note
   and more.
 - Runtime events record spans for slices, marking, sweeping, ephemeron
   work, phase changes and the end of the cycle, and counters for the
-  pacing values and the work done in each slice. See
+  pacing values. See
   [Observing the GC](12-observing.md).
 
 ## Changes since the paper
@@ -965,8 +966,7 @@ memory needs a further collection; `stdlib/gc.mli` documents this. Note
   5.5). New blocks are UNMARKED before marking starts; the paper always
   allocated MARKED.
 - **Idle sub-state** for small heaps
-  ([#14365](https://github.com/ocaml/ocaml/pull/14365),
-  [#15062](https://github.com/ocaml/ocaml/pull/15062)).
+  ([#14365](https://github.com/ocaml/ocaml/pull/14365)).
 - **Four phases and at least four STW sections per paced cycle**, where the paper
   says there is "only one synchronisation point". `Phase_mark_final`, for
   `Gc.finalise`, is described in the paper's text but is now a phase of its
@@ -986,9 +986,8 @@ memory needs a further collection; `stdlib/gc.mli` documents this. Note
   the others wait; the paper marks them incrementally.
 - **No Free colour**: free slots are NOT_MARKABLE.
 - **Mark stack** entries are field ranges, with overflow handled by
-  compression ([#11284](https://github.com/ocaml/ocaml/pull/11284),
-  [#15327](https://github.com/ocaml/ocaml/pull/15327)); the paper does not
-  discuss overflow.
+  compression ([#11284](https://github.com/ocaml/ocaml/pull/11284)); the
+  paper does not discuss overflow.
 - **Prefetching** in the marking loop
   ([#11827](https://github.com/ocaml/ocaml/pull/11827)).
 - **Pacing** with global `alloc_counter` and `work_counter`
@@ -1028,8 +1027,8 @@ memory needs a further collection; `stdlib/gc.mli` documents this. Note
   `caml_reset_major_pacing`, so its use to size the idle allowance after
   `Gc.full_major` is hard to interpret.
 - **Per-domain pacing quantities.** *TW* and the mark stack bound use the
-  calling domain's heap; a TODO in `realloc_mark_stack` notes the problem
-  for the mark stack, but nothing says whether it is intended for pacing.
+  calling domain's heap; a comment in `realloc_mark_stack` notes the
+  consequence for the mark stack, but nothing says whether it is intended for pacing.
 
 ## Notes in the source
 

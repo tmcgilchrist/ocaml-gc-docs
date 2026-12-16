@@ -180,11 +180,22 @@ sets `Stack_parent(cont_tail)` to the current fiber, and switches to
 head.
 
 **Every continuation is born young.** In native code the compiler
-allocates the continuation on the minor heap immediately before calling
-`caml_perform`, which initialises its field with a plain store; the code
-in [`cmmgen.ml`](src:asmcomp/cmmgen.ml#text=caml_perform initialises the continuation)
-forbids any allocation in between. Bytecode allocates it in the
-`PERFORM` instruction. C callbacks also allocate young continuations
+allocates the continuation on the minor heap as an argument of the call
+to `caml_perform` (the `Pperform` case of
+[`cmmgen.ml`](src:asmcomp/cmmgen.ml#text=| Pperform ->)), which
+initialises its field with a plain store. That store needs the
+continuation to be still young, but in 5.6 the continuation is allocated
+before the effect argument is evaluated, and nothing stops that
+evaluation from allocating. A minor collection there promotes the still
+empty continuation, so the fiber stack that `caml_perform` then stores
+into it is never scanned as a minor root
+([10.6](#106-stacks-as-roots)), and memory is corrupted. This is a known
+bug
+([#15196](https://github.com/ocaml/ocaml/issues/15196)); the development
+version after 5.6 evaluates the argument first and allocates nothing
+between the continuation and the call
+([#15203](https://github.com/ocaml/ocaml/pull/15203)). Bytecode allocates
+it in the `PERFORM` instruction. C callbacks also allocate young continuations
 ([10.6](#106-stacks-as-roots)).
 
 **Linearity.**

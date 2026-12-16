@@ -247,7 +247,13 @@ therefore cleans before it reads or writes. For a key,
 erases it (and the data) if it is dead. For the data, whose fate depends
 on every key, [`caml_ephe_clean`](sym:caml_ephe_clean) cleans the whole
 ephemeron. The blit primitives clean only what they need
-([#15033](https://github.com/ocaml/ocaml/pull/15033)).
+([#15033](https://github.com/ocaml/ocaml/pull/15033)), with one slip: a key
+blit asks whether the destination has data with
+[`caml_ephe_check_data`](sym:caml_ephe_check_data), which cleans the
+whole destination ephemeron in `Phase_sweep_ephe`, so a blit costs time
+proportional to the destination's number of keys. The development version
+after 5.6 reads the data field directly
+([#15143](https://github.com/ocaml/ocaml/pull/15143)).
 
 ## 9.6 Ephemerons at minor GC
 
@@ -506,8 +512,7 @@ lazy values].
 by the block's field 0, saving an indirection. OCaml 5 does this in only
 two places:
 
-- the minor collector, in [`oldify_one`](sym:oldify_one), for one-word
-  `Forward_tag` blocks ([#14571](https://github.com/ocaml/ocaml/pull/14571));
+- the minor collector, in [`oldify_one`](sym:oldify_one);
 - the processing of ephemeron keys, in `ephe_mark` and `caml_ephe_clean`.
 
 The major marker never short-circuits, because it runs concurrently with

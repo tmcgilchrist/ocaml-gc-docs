@@ -172,13 +172,12 @@ using plain loads and stores.
 - [`caml_atomic_exchange_field`](sym:caml_atomic_exchange_field)
   (also `Atomic.set`, which is an exchange that ignores the result)
   does an `atomic_exchange`, with an acquire fence before and a release
-  fence after unless the hardware RMW is itself a full barrier, then
-  runs `write_barrier` with the value the exchange actually replaced.
+  fence after, then runs `write_barrier` with the value the exchange actually replaced.
   Running the barrier before the store would need the old value in
   advance, which only the RMW can provide atomically.
 - [`caml_atomic_cas_field`](sym:caml_atomic_cas_field) runs the
   barrier only if the CAS succeeds, with the expected value as the old
-  value, which is the value replaced.
+  value, which is the value replaced. A release fence follows the CAS.
 - [`caml_atomic_fetch_add_field`](sym:caml_atomic_fetch_add_field) and
   [`caml_atomic_load_field`](sym:caml_atomic_load_field) run no
   barrier: one stores only integers, the other stores nothing.
@@ -190,14 +189,12 @@ safepoint. For the major GC, the old value is held in a C local
 until `caml_darken` runs, and marking cannot finish before this domain
 reaches a safepoint.
 
-The native compiler inlines the atomic instruction instead of calling C
-when the barrier is known to be a no-op: `Atomic.fetch_and_add` always
-([#14575](https://github.com/ocaml/ocaml/pull/14575)), and
-`Atomic.exchange` and `Atomic.compare_and_set` when the value is known
-to be immediate ([#14980](https://github.com/ocaml/ocaml/pull/14980);
-[`translprim.ml`](src:lambda/translprim.ml#text=| Exchange Immediate -> Patomic_exchange)
-chooses, [`cmmgen.ml`](src:asmcomp/cmmgen.ml#text=| Patomic_exchange when native_atomics ->)
-emits). Both are disabled under ThreadSanitizer.
+The native compiler inlines `Atomic.get`, as a load, and
+`Atomic.fetch_and_add`, as the atomic instruction itself
+([#14575](https://github.com/ocaml/ocaml/pull/14575)), since that
+operation needs no barrier. `Atomic.exchange`, `Atomic.compare_and_set`
+and `Atomic.set` are always calls to the C functions above, even when
+the value is an integer and the barrier has nothing to do.
 
 ## Remembered sets
 
@@ -265,7 +262,7 @@ are not young, hence `caml_initialize`.
 
 `caml_modify` and `caml_initialize` are called as noalloc external
 functions (`Cextcall(..., false)`): the call switches to the C stack but
-records no frame descriptor, and is not a safepoint. With a 5.7.0+dev
+records no frame descriptor, and is not a safepoint. With an OCaml 5.6
 arm64 compiler, `r.x <- v` for a pointer field and `r.n <- v` for an
 integer field become:
 
@@ -311,12 +308,9 @@ points to them.
   (free). A non-atomic store is an acquire fence followed by a release
   store, which is what the end of `caml_modify` does: the fence upgrades
   the preceding relaxed loads to acquire loads, and the store-release
-  orders the store after them. Atomic read-modify-writes get an acquire
-  fence before and a release fence after, except on AArch64 when they
-  run as LSE instructions, which are already full ordering points
-  (`Rmw_is_full_barrier`,
-  [#14936](https://github.com/ocaml/ocaml/pull/14936)). On amd64 all
-  these fences compile to nothing.
+  orders the store after them. Atomic read-modify-writes are followed
+  by a release fence, and the exchange is also preceded by an acquire
+  fence. On amd64 all these fences compile to nothing.
 - **Note [MMPS]** explains **publication safety**: a domain that
   obtains a pointer to a new block through a racy read must see the
   block's initialising writes. The only ways to publish a block are
@@ -354,17 +348,13 @@ racing writers above, that is enough.
 - **Atomic record fields** ([#13404](https://github.com/ocaml/ocaml/pull/13404),
   5.4) generalised the atomics to `caml_atomic_*_field`, each with the
   write barrier.
-- **Inline atomics** when no barrier is needed
-  ([#14575](https://github.com/ocaml/ocaml/pull/14575),
-  5.6, and [#14980](https://github.com/ocaml/ocaml/pull/14980), in the
-  development version 5.7).
+- **Inline atomics** when no barrier is needed:
+  `Atomic.fetch_and_add` ([#14575](https://github.com/ocaml/ocaml/pull/14575), 5.6).
 - **Memory-model code generation.** arm64 uses a store-release for
   mutable stores instead of `dmb ishld; str`
   ([#13262](https://github.com/ocaml/ocaml/pull/13262), first on macOS
   in 5.4, then by default in 5.6 with
-  [#14922](https://github.com/ocaml/ocaml/pull/14922)); RMW fences are
-  dropped under LSE ([#14936](https://github.com/ocaml/ocaml/pull/14936),
-  5.7 development). The C-side discipline was documented in
+  [#14922](https://github.com/ocaml/ocaml/pull/14922)). The C-side discipline was documented in
   [#12473](https://github.com/ocaml/ocaml/pull/12473) (5.2), and
   `&Field(v, i)` became `volatile value *` in 5.0
   ([#11255](https://github.com/ocaml/ocaml/pull/11255)).

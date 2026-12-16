@@ -150,9 +150,8 @@ The other slots of a run are never read.
 Allocation takes the first slot of the first run. If the run has more
 slots, the allocator writes a new free header, with `n - 1`, and the link
 into the following slot; otherwise it follows the link. The code is a
-handful of lines, repeated in [`pool_allocate`](sym:pool_allocate), in the
-inline allocator [`caml_shared_fast_alloc`](sym:caml_shared_fast_alloc)
-and in the compactor.
+handful of lines, repeated in [`pool_allocate`](sym:pool_allocate) and in
+the compactor.
 
 A free header has tag `No_scan_tag` and colour `NOT_MARKABLE`, and
 [`POOL_BLOCK_FREE_HD`](sym:POOL_BLOCK_FREE_HD) tests for both. The colour
@@ -196,10 +195,6 @@ Every pool the domain owns is on exactly one of these lists. Large
 allocations are on `swept_large` or `unswept_large` in the same way.
 The other fields are:
 
-- `free.lists[sz]`, a cache for the inline allocator: either `NULL` or a
-  pointer to the `next_obj` field of the head of `avail_pools[sz]`, and
-  never a pointer to an empty free list
-  ([`shared_heap_fast_data_s`](sym:shared_heap_fast_data_s));
 - `next_to_sweep`, the size class the sweeper is working on;
 - `owner`, the domain;
 - `stats`, the domain's [heap statistics](#statistics).
@@ -209,7 +204,7 @@ states the invariants.
 
 ```text
              allocation takes the last free slot
-             (avail_pool_full)
+             (pool_allocate)
    +-------+ ----------------------------------> +------+
    | avail |                                     | full |
    +-------+                                     +------+
@@ -255,15 +250,10 @@ Three paths allocate in the major heap:
   [Allocation](04-allocation.md)). They call
   [`caml_shared_try_alloc`](sym:caml_shared_try_alloc) and raise
   `Out_of_memory` if it fails.
-- The minor collector promotes surviving objects in
-  [`try_promote`](sym:try_promote) (see
-  [The minor collector](06-minor-gc.md)). For a small object it first
-  tries the inline [`caml_shared_fast_alloc`](sym:caml_shared_fast_alloc),
-  which pops a slot through `free.lists` and does not update the
-  statistics; the minor collector adds them in one batch at the end
-  ([`caml_shared_add_pool_stats`](sym:caml_shared_add_pool_stats)). When
-  the fast path finds no free list, or the object is large, it falls back
-  to `caml_shared_try_alloc`. A failure there is fatal.
+- The minor collector promotes surviving objects through
+  [`alloc_shared`](sym:alloc_shared) (see
+  [The minor collector](06-minor-gc.md)), which also calls
+  `caml_shared_try_alloc`. A failure there is fatal.
 - Unmarshalling calls `caml_shared_try_alloc` directly for large objects.
 
 ### The slow path
@@ -289,8 +279,8 @@ Only steps 3 and 4 take the global lock, and step 3 first checks, without
 the lock, whether there is anything to adopt. The sweeping in step 2 is
 credited to the major collector's work count
 (`sweep_work_done_between_slices`), like sweeping done in a slice. When an
-allocation takes the last free slot of a pool,
-[`avail_pool_full`](sym:avail_pool_full) moves the pool to `full_pools`.
+allocation takes the last free slot of a pool, `pool_allocate` moves the
+pool to `full_pools`.
 
 This is the order the paper describes, with two differences: an empty pool
 from the free list is preferred to a new mapping, and only
@@ -301,7 +291,7 @@ from the free list is preferred to a new mapping, and only
 A new object gets the colour returned by
 [`caml_allocation_status`](sym:caml_allocation_status): UNMARKED while the
 major cycle is in its initial sweep-only phase, MARKED once marking has
-started. The minor collector computes this colour once per collection.
+started.
 [Chapter 8](08-major-gc.md) explains why both choices are safe: sweeping
 frees only GARBAGE, and an object allocated during marking must survive
 that cycle. The paper's allocator always used MARKED; the sweep-only phase
@@ -520,10 +510,6 @@ one-word free fragments.
 - **Allocation colour.** The paper allocates MARKED. Since
   [#13580](https://github.com/ocaml/ocaml/pull/13580) (OCaml 5.5) objects
   are UNMARKED until marking starts.
-- **Fast path.** Promotion uses an inline allocator over a cached free
-  list pointer, with batched statistics
-  ([#14571](https://github.com/ocaml/ocaml/pull/14571), in the current
-  development version).
 - **Allocation order.** As in the paper, except that only unswept `avail`
   pools are swept on the allocation path and empty pools are reused before
   new ones are mapped.

@@ -77,24 +77,23 @@ Some points about this order:
 
 Under the debug runtime, extra [`caml_global_barrier`](sym:caml_global_barrier) calls check after steps 2 and 5 that every remembered-set entry has been promoted. Release builds have no such barriers, so a domain that finishes its share early goes straight on to its own roots.
 
-After the second mopup, the domain adds its promotion statistics to its heap. It resets its arena: [`young_ptr`](sym:young_ptr) goes back to [`young_end`](sym:young_end), [`young_trigger`](sym:young_trigger) moves to the midpoint, and the memprof trigger and [`young_limit`](sym:runtime/caml/domain_state.tbl:young_limit) are recomputed. It updates its counters and samples its GC statistics ([`caml_collect_gc_stats_sample_stw`](sym:caml_collect_gc_stats_sample_stw), which must happen before any mutator resumes). Finally it arrives at the end barrier ([below](#the-end-barrier-and-what-follows-it)).
+After the second mopup, the domain resets its arena: [`young_ptr`](sym:young_ptr) goes back to [`young_end`](sym:young_end), [`young_trigger`](sym:young_trigger) moves to the midpoint, and the memprof trigger and [`young_limit`](sym:runtime/caml/domain_state.tbl:young_limit) are recomputed. It updates its counters and samples its GC statistics ([`caml_collect_gc_stats_sample_stw`](sym:caml_collect_gc_stats_sample_stw), which must happen before any mutator resumes). Finally it arrives at the end barrier ([below](#the-end-barrier-and-what-follows-it)).
 
 ## Promoting one block
 
 ### oldify_one
 
-[`oldify_one`](sym:oldify_one)`(st, v, p)` promotes `v` and stores the address of its copy into `*p`. Its first argument is the domain's [`oldify_state`](sym:oldify_state), which caches, for the whole collection, the domain, whether the domain is alone, the colour to give copies, the shared heap's fast-allocation data, the todo list and statistics accumulators. The function proceeds as follows:
+[`oldify_one`](sym:oldify_one)`(st, v, p)` promotes `v` and stores the address of its copy into `*p`. Its first argument is the domain's [`oldify_state`](sym:oldify_state), which holds the domain, its todo list and a count of the bytes promoted. The function proceeds as follows:
 
 1. If `v` is not a young block, it stores `v` and returns. [`Is_young`](sym:Is_young) is a range check over the whole minor heaps reservation, so blocks in any domain's arena count as young.
 2. It reads the header with [`get_header_val`](sym:get_header_val), which spins while another domain is in the middle of promoting `v`. If the header is [`Promoted_hd`](sym:Promoted_hd), field 0 is the **forwarding pointer** (the address of the copy), and `*p` gets that plus any infix offset. If the header has `Infix_tag`, `v` points inside a closure; the function moves back to the start of the closure, remembers the offset, and looks again.
-3. A one-word `Forward_tag` block may be short-circuited ([below](#forward-short-circuiting)).
-4. Otherwise [`try_promote`](sym:try_promote) allocates a copy and tries to claim `v`. Only the domain that wins finishes the job:
+3. It dispatches on the tag. Except for a `Forward_tag` block that is short-circuited ([below](#forward-short-circuiting)), it allocates a copy with [`alloc_shared`](sym:alloc_shared) and tries to claim `v` with [`try_update_object_header`](sym:try_update_object_header). Only the domain that wins finishes the job:
    - a continuation (`Cont_tag`, one field holding the stack pointer): copy the field and scan the fiber's stack with [`caml_scan_stack`](sym:caml_scan_stack);
-   - a block that is not scanned (strings, floats, custom blocks, ...): copy every field;
+   - a block that is not scanned (strings, floats, custom blocks, ...): every field is copied before the claim, so there is nothing left to do;
    - a scannable block of size 1: promote its only field at once, through a `goto` back to the top, so chains of one-field blocks are handled iteratively without using the todo list;
    - a larger scannable block: push it on the todo list.
 
-The todo list costs no extra memory. It is threaded through the blocks themselves, in a way that the comment above [`oldify_state`](sym:oldify_state) describes:
+The todo list costs no extra memory. It is threaded through the blocks themselves:
 
 ```text
    minor heap (original v)               major heap (copy)
@@ -128,41 +127,44 @@ Several domains can reach the same young block during one collection. They may p
           +-------------------------------------------------------------------------+
 ```
 
-[`try_promote`](sym:try_promote) does the following:
+A promotion has three steps:
 
-1. It allocates the copy in the *promoting* domain's part of the major heap. Small sizes use the inlined free-list allocator [`caml_shared_fast_alloc`](sym:caml_shared_fast_alloc); the copy's header keeps the original's tag, size and reserved bits and takes the collection's allocation colour. Other sizes fall back to [`caml_shared_try_alloc`](sym:caml_shared_try_alloc). Failure is fatal ("allocation failure during minor GC").
-2. It copies the block's unscannable prefix from field 2 onwards, which for a closure contains the code pointers, the closure information word and every infix header. This happens *before* publication, so that another domain that turns an infix pointer into the closure into a pointer into the copy finds a valid `Infix_tag` header there. Fields 0 and 1 are skipped because they are reserved for the saved field 0 and the todo link. Missing this ordering caused crashes in multi-domain programs ([#14495](https://github.com/ocaml/ocaml/pull/14495)).
-3. It publishes the copy:
+1. [`alloc_shared`](sym:alloc_shared) allocates the copy in the *promoting* domain's part of the major heap with [`caml_shared_try_alloc`](sym:caml_shared_try_alloc). The copy's header keeps the original's tag, size and reserved bits and takes the current allocation colour. The words are added to the domain's major allocation counter, as promoted rather than direct allocation. Failure is fatal ("allocation failure during minor GC").
+2. [`oldify_one`](sym:oldify_one) fills in what other domains may need as soon as the block is seen as promoted. For a block that is not scanned, that is every field. For a closure, it is the unscannable prefix from field 2 onwards: the code pointers, the closure information word and every infix header. This happens *before* publication, so that another domain that turns an infix pointer into the closure into a pointer into the copy finds a valid `Infix_tag` header there. Fields 0 and 1 are skipped because they are reserved for the saved field 0 and the todo link. Missing this ordering caused crashes in multi-domain programs ([#14495](https://github.com/ocaml/ocaml/pull/14495)).
+3. [`try_update_object_header`](sym:try_update_object_header) publishes the copy:
 
 ```c
-  if (st->domain_alone) {
+  if( caml_domain_alone() ) {
     *Hp_val (v) = Promoted_hd;
     Field(v, 0) = result;
+    success = 1;
   } else {
-    if (atomic_compare_exchange_strong(Hp_atomic_val(v), &hd, In_progress_hd)) {
-      atomic_store_relaxed(Op_atomic_val(v), result);
-      atomic_store_release(Hp_atomic_val(v), Promoted_hd);
-    } else {
-      (void)spin_on_header(v);
-      *Hp_val(result) = Make_header(wosize, Abstract_tag, st->status);
-      ...
+    header_t hd = atomic_load(Hp_atomic_val(v));
+    ...
+      header_t desired_hd = In_progress_hd;
+      if( atomic_compare_exchange_strong(Hp_atomic_val(v), &hd, desired_hd) ) {
+        atomic_store_relaxed(Op_atomic_val(v), result);
+        atomic_store_release(Hp_atomic_val(v), Promoted_hd);
+        success = 1;
+      } else {
+        (void)spin_on_header(v);
+        result = Field(v, 0);
+      }
 ```
 
-(from [`try_promote`](sym:try_promote)). The CAS compares against the header the domain read in step 2 of [`oldify_one`](sym:oldify_one), so it fails if any other domain has touched the header since. The winner stores the forwarding pointer and then publishes [`Promoted_hd`](sym:Promoted_hd) with a release store. [`get_header_val`](sym:get_header_val) reads headers with an acquire load, so any domain that sees `Promoted_hd` also sees the forwarding pointer and the copied prefix. A loser spins in [`spin_on_header`](sym:spin_on_header) until the header is `Promoted_hd`. It then turns its own copy into an `Abstract_tag` block of the same size, which the major GC will reclaim, and uses the winner's copy.
+(from [`try_update_object_header`](sym:try_update_object_header)). The function re-reads the header first: if it is already [`Promoted_hd`](sym:Promoted_hd), or another domain is in the middle of an update, it gives up at once and uses the other domain's copy. Otherwise the CAS fails if any other domain has touched the header since. The winner stores the forwarding pointer and then publishes `Promoted_hd` with a release store. [`get_header_val`](sym:get_header_val) reads headers with an acquire load, so any domain that sees `Promoted_hd` also sees the forwarding pointer and what was copied before the CAS. A loser spins in [`spin_on_header`](sym:spin_on_header) until the header is `Promoted_hd` and uses the winner's copy. [`oldify_one`](sym:oldify_one) then turns the loser's own copy into a `No_scan_tag` (`Abstract_tag`) block of the same size, which the major GC will reclaim.
 
 The two sentinel headers can never be the header of a live minor block. Minor blocks have at least one field (zero-sized blocks are preallocated atoms outside the heap) and are allocated with colour 0, while [`Promoted_hd`](sym:Promoted_hd) is the all-zero header and [`In_progress_hd`](sym:In_progress_hd) is the all-zero header with the lowest colour bit set. Neither has `Infix_tag`.
 
 The fields after the prefix are written later, by the winner alone, in [`oldify_mopup`](sym:oldify_mopup). Other domains are only guaranteed to see them after the end barrier. Before that, other domains use only the copy's address, its header and its prefix; the comment that came with [#14495](https://github.com/ocaml/ocaml/pull/14495) gives major GC marking of an infix pointer as an example.
 
-**Single-domain fast path.** If [`caml_domain_alone`](sym:caml_domain_alone) holds when the collection starts, no other domain can race, and the header and forwarding pointer are written with plain stores. The test is made once per collection and cached in [`oldify_state`](sym:oldify_state). The end barrier is likewise skipped when there is a single participant.
-
-**Faster minor GC.** In 5.7, [#14571](https://github.com/ocaml/ocaml/pull/14571) rewrote this code for speed without changing the protocol. Allocation and publication were merged into [`try_promote`](sym:try_promote). Promoted blocks are allocated inline from the shared heap's free lists, and pool statistics are accumulated in the [`oldify_state`](sym:oldify_state) and added once per collection. [`caml_domain_alone`](sym:caml_domain_alone) and the allocation colour are sampled once per collection rather than once per block. Blocks are dispatched on their tag once, and the mopup prefetches the next todo entry. Previously each promotion called a separate allocation function that updated the domain's allocation counters, and the header update was a separate function that rechecked the header before its CAS. The same PR restricted Forward short-circuiting to one-word blocks.
+**Single-domain fast path.** If [`caml_domain_alone`](sym:caml_domain_alone) holds, no other domain can race, and the header and forwarding pointer are written with plain stores. The test is made on every promotion. The end barrier is skipped when there is a single participant.
 
 ### Forward short-circuiting
 
-A `Forward_tag` block is the evaluated form of a lazy value: a one-field box around the result (see [Lazy values](09-weak-final-lazy.md)). The minor GC may **short-circuit** it: instead of promoting the box, it promotes the result and stores the result into `*p`, so the box disappears. This is not done when the result's tag is `Forward_tag`, `Lazy_tag`, `Forcing_tag` or `Double_tag`, as the result would then be taken for an unevaluated or evaluated lazy value of the wrong kind. The `Double_tag` case is about flat float arrays: as the comment in [`stdlib/lazy.ml`](src:stdlib/lazy.ml) explains, "`caml_array_make` assumes that only a `float` value can have tag `Double_tag`". In those cases the box is promoted like an ordinary block. If the result has already been promoted, the tag is read from the copy.
+A `Forward_tag` block is the evaluated form of a lazy value: a one-field box around the result (see [Lazy values](09-weak-final-lazy.md)). The minor GC may **short-circuit** it: instead of promoting the box, it promotes the result and stores the result into `*p`, so the box disappears. This is not done when the result's tag is `Forward_tag`, `Lazy_tag`, `Forcing_tag` or `Double_tag`, as the result would then be taken for an unevaluated or evaluated lazy value of the wrong kind. The `Double_tag` case is about flat float arrays: as the comment in [`stdlib/lazy.ml`](src:stdlib/lazy.ml) explains, "`caml_array_make` assumes that only a `float` value can have tag `Double_tag`". In those cases the box is promoted as a one-field block and its field is then promoted iteratively, like any one-field block. If the result has already been promoted, the tag is read from the copy.
 
-Only one-word `Forward_tag` blocks are short-circuited. `Obj.new_block` and unmarshalling can build `Forward_tag` blocks of other sizes, and those are copied as ordinary scannable blocks. The major GC applies the same tag test when it short-circuits ephemeron keys.
+The code assumes that every `Forward_tag` block has one field. `Obj.new_block` and unmarshalling can build `Forward_tag` blocks of other sizes; the minor GC short-circuits them too, or copies only their first field (an assertion checks the size only in the debug runtime). The development version after 5.6 short-circuits only one-word blocks and copies the others as ordinary scannable blocks ([#14571](https://github.com/ocaml/ocaml/pull/14571)). The major GC applies the same tag test when it short-circuits ephemeron keys.
 
 ### Infix pointers
 
@@ -170,11 +172,11 @@ A pointer to a function in a set of mutually recursive closures points inside a 
 
 ## Colour of promoted blocks
 
-Copies get the colour [`caml_allocation_status`](sym:caml_allocation_status)`()` returns at the start of the collection: `MARKED` once the current major cycle has started marking, `UNMARKED` before that (during the sweep-only phase that begins each cycle; see [The major collector](08-major-gc.md)). Losers' discarded copies get the same colour.
+Copies get the colour that [`caml_allocation_status`](sym:caml_allocation_status)`()` returns, which cannot change during promotion: `MARKED` once the current major cycle has started marking, `UNMARKED` before that (during the sweep-only phase that begins each cycle; see [The major collector](08-major-gc.md)). Losers' discarded copies get the same colour.
 
 During marking, promoted blocks are thus allocated black, like direct major allocations. The major GC's snapshot of roots was taken when marking started, while every minor heap was empty, so a young block cannot be part of that snapshot. Promoting it as `MARKED` means it survives the current cycle without being traced. It also means the major GC does not trace a copy whose fields the promoting domain may still be filling in. For the same reason the write barrier need not darken an overwritten young value.
 
-The collection that starts marking promotes with `UNMARKED`: [`caml_allocation_status`](sym:caml_allocation_status) was sampled before [`caml_mark_roots_stw`](sym:caml_mark_roots_stw) changed the phase. Those copies are part of the heap that marking then traces from the roots, so they are marked if reachable. Before marking, `UNMARKED` copies are safe from the sweeper, which frees only `GARBAGE` blocks (see Note [Colours and colour rotation]).
+The collection that starts marking promotes with `UNMARKED`: promotion is over before [`caml_mark_roots_stw`](sym:caml_mark_roots_stw) changes the phase, after the end barrier. Those copies are part of the heap that marking then traces from the roots, so they are marked if reachable. Before marking, `UNMARKED` copies are safe from the sweeper, which frees only `GARBAGE` blocks (see Note [Colours and colour rotation]).
 
 ## Ephemerons at minor GC
 
@@ -269,8 +271,7 @@ Publication of the *contents* of a young block to another domain is a memory-mod
 Each minor collection updates these counters:
 
 - [`caml_minor_collections_count`](sym:caml_minor_collections_count) (global, by the leader's setup), reported by `Gc.stat` as `minor_collections`;
-- per domain, [`stat_minor_words`](sym:stat_minor_words) (words allocated in the arena since the previous collection) and [`stat_promoted_words`](sym:stat_promoted_words) (words allocated in the major heap by promotion, including losers' discarded copies);
-- per-domain pool statistics, through [`caml_shared_add_pool_stats`](sym:caml_shared_add_pool_stats);
+- per domain, [`stat_minor_words`](sym:stat_minor_words) (words allocated in the arena since the previous collection) and [`stat_promoted_words`](sym:stat_promoted_words) (words allocated in the major heap by promotion, including losers' discarded copies, measured as the growth of the domain's major allocation counter during the collection);
 - the sampled copy of the domain's statistics that other domains read for `Gc.quick_stat`, through [`caml_collect_gc_stats_sample_stw`](sym:caml_collect_gc_stats_sample_stw). For a terminating domain the sample is cleared instead (see [Observing the GC](12-observing.md)).
 
 The collection emits these runtime-events spans (the names are constants of [`ev_runtime_phase`](sym:ev_runtime_phase)):
@@ -297,9 +298,9 @@ A terminating domain must not leave pointers into its arena behind, and its reme
 
 - *Paper §4.3, concurrent minor GC with a read barrier:* not in OCaml 5. There is no read barrier, no promotion on request, and no classification of pointers as own or foreign minor heap. [`Is_young`](sym:Is_young) is a single range check over the reservation, and arenas are not power-of-two aligned.
 - *Paper §4.4.1, interrupts and synchronisation:* the same idea, implemented by the general STW mechanism with a leader, futex-based barriers ([#12579](https://github.com/ocaml/ocaml/pull/12579)) and opportunistic major work while waiting.
-- *Paper §4.4.2, CAS to an intermediate header, then forwarding pointer, then header 0:* unchanged in substance. The intermediate header is [`In_progress_hd`](sym:In_progress_hd), the forwarding store is relaxed, the final header store is release and header loads are acquire. Losers discard their copy as an abstract block. Closures' unscannable prefixes are copied before publication ([#14495](https://github.com/ocaml/ocaml/pull/14495)). The code was rewritten for speed in [#14571](https://github.com/ocaml/ocaml/pull/14571).
-- *Paper §4.4.3, static split of the remembered sets; fast path for a single domain:* both kept. The split rotates the starting table per domain. Global roots, which the paper does not discuss, are scanned by the first participant only. The single-domain test is made once per collection, and the end barrier is skipped with one participant.
-- *Not in the paper:* the split end barrier and the post-barrier bookkeeping (custom blocks [#12439](https://github.com/ocaml/ocaml/pull/12439), `Gc.finalise_last` [#12001](https://github.com/ocaml/ocaml/pull/12001), memprof [#14057](https://github.com/ocaml/ocaml/pull/14057)); ephemeron key locking ([#13643](https://github.com/ocaml/ocaml/pull/13643)), where previously ephemeron-reachable young values were promoted unconditionally; the start of marking inside a minor collection ([#13580](https://github.com/ocaml/ocaml/pull/13580)); the major slice scheduled at half arena rather than inside the minor collection ([#11750](https://github.com/ocaml/ocaml/pull/11750)); one-word Forward short-circuiting only ([#14571](https://github.com/ocaml/ocaml/pull/14571)).
+- *Paper §4.4.2, CAS to an intermediate header, then forwarding pointer, then header 0:* unchanged in substance. The intermediate header is [`In_progress_hd`](sym:In_progress_hd), the forwarding store is relaxed, the final header store is release and header loads are acquire. Losers discard their copy as an abstract block. Closures' unscannable prefixes are copied before publication ([#14495](https://github.com/ocaml/ocaml/pull/14495)).
+- *Paper §4.4.3, static split of the remembered sets; fast path for a single domain:* both kept. The split rotates the starting table per domain. Global roots, which the paper does not discuss, are scanned by the first participant only. The single-domain test is made at each promotion, and the end barrier is skipped with one participant.
+- *Not in the paper:* the split end barrier and the post-barrier bookkeeping (custom blocks [#12439](https://github.com/ocaml/ocaml/pull/12439), `Gc.finalise_last` [#12001](https://github.com/ocaml/ocaml/pull/12001), memprof [#14057](https://github.com/ocaml/ocaml/pull/14057)); ephemeron key locking ([#13643](https://github.com/ocaml/ocaml/pull/13643)), where previously ephemeron-reachable young values were promoted unconditionally; the start of marking inside a minor collection ([#13580](https://github.com/ocaml/ocaml/pull/13580)); the major slice scheduled at half arena rather than inside the minor collection ([#11750](https://github.com/ocaml/ocaml/pull/11750)).
 - *Paper §6, GC statistics:* the paper noted that the stop-the-world collector performs more minor collections, because whenever one domain's arena fills up, all domains must collect. This is still the case: the arenas are separate committed segments of one reservation, and a full arena triggers a global collection.
 
 ## Open questions

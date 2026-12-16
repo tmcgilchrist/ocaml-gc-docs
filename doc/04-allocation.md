@@ -186,7 +186,7 @@ The label after the call (`.Lframe`) has a frame descriptor that records
 the live registers and the list of the sizes of the combined
 allocations. The header and field stores that follow are ordinary
 stores with no barrier (see [Chapter 5](05-write-barrier.md)). On arm64
-the sequence is the same; a 5.7.0+dev compiler emits, for `a :: l`:
+the sequence is the same; an OCaml 5.6 compiler emits, for `a :: l`:
 
 ```text
         ldr     x16, [x28, #0]    ; young_limit

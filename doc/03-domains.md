@@ -91,7 +91,7 @@ After the handshake, the child installs its backup thread, emits `EV_DOMAIN_SPAW
 
 Step 3 is where "is my interrupt pending?" becomes the right question: a leader counts participants and sets their pending flags under the same lock (see [Becoming the leader](#becoming-the-leader-what-try-means)). The reason for step 5's ordering is given in the comment "Note: [caml_domain_spawn] and [caml_domain_alone()]" above `caml_domain_spawn`: fast paths guarded by `caml_domain_alone()` (in the pool allocator and the minor collector, for example) assume that no other domain's runtime code can be running, so the count may only drop once cleanup is finished.
 
-The main domain terminates with `last` set, from [`caml_shutdown`](sym:caml_shutdown), and only when it is alone; if other domains are still running, `caml_shutdown` sets `domains_exiting` and skips cleanup. With `last` set, the domain finishes the whole major cycle itself, never leaves the participant set (runtime-events teardown needs an STW section), adopts every orphaned pool and finalises the remaining heap.
+The main domain terminates with `last` set, from [`caml_shutdown`](sym:caml_shutdown), and only when it is alone; if other domains are still running, `caml_shutdown` sets `domains_exiting` and skips cleanup. With `last` set, the domain finishes the whole major cycle itself, never leaves the participant set, adopts every orphaned pool and finalises the remaining heap.
 
 ## The domain lock and systhreads
 
