@@ -3,7 +3,8 @@
 #
 #   site/build-edition.sh NAME PATH REPO BOOK_DIR OCAML_DIR OUT_ROOT [pdf]
 #
-# NAME      edition name from site/editions.json (only used in messages)
+# NAME      edition name from site/editions.json (picks the branch that
+#           edit links point to)
 # PATH      its subdirectory on the site, e.g. 5.5/
 # REPO      GitHub OWNER/NAME holding HEAD of OCAML_DIR (where links point)
 # BOOK_DIR  a checkout of this repository at the edition's branch; only its
@@ -40,6 +41,15 @@ mkdir -p "$work/tools/ocaml-notes"
   while read -r f; do mkdir -p "$work/tools/ocaml-notes/$(dirname "$f")"; \
     cp "$f" "$work/tools/ocaml-notes/$f"; done)
 cp -R "$book/doc" "$work/doc"
+
+# Edit links go to the edition's branch of this repository (docs_ref).
+docs_ref=$(python3 -c 'import json,sys
+for e in json.load(open(sys.argv[1]))["editions"]:
+    if e["name"] == sys.argv[2]: print(e["docs_ref"])' "$here/site/editions.json" "$name")
+if [ -n "$docs_ref" ]; then
+  MDBOOK_OUTPUT__HTML__EDIT_URL_TEMPLATE="https://github.com/tmcgilchrist/ocaml-gc-docs/edit/$docs_ref/{path}"
+  export MDBOOK_OUTPUT__HTML__EDIT_URL_TEMPLATE
+fi
 
 echo "== edition $name: $(git -C "$ocaml" rev-parse --short HEAD) of $repo"
 make -C "$work" check OCAML="$ocaml"

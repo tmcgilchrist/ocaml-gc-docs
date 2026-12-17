@@ -11,6 +11,10 @@ create-missing = false
 
 [output.html]
 no-section-label = true
+git-repository-url = "https://github.com/tmcgilchrist/ocaml-gc-docs"
+# {path} is build/md/<page>.md; version-switcher.js maps it to doc/<page>.md.
+# build-edition.sh replaces master with the edition's branch.
+edit-url-template = "https://github.com/tmcgilchrist/ocaml-gc-docs/edit/master/{path}"
 # Edition switcher for the published site; inert in a local build.
 additional-js = ["site/version-switcher.js"]
 additional-css = ["site/version-switcher.css"]

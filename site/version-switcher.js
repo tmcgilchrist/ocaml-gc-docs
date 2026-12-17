@@ -5,9 +5,58 @@
 // (see site/README.md). This script finds the site root from mdbook's
 // path_to_root, reads versions.json and adds a selector to the menu bar
 // that opens the same page in another edition. In a local build there is
-// no versions.json, and the script does nothing.
+// no versions.json, and only the beta note is added.
 (function () {
   "use strict";
+
+  // Beta note at the top of every page, with links to the repository and
+  // to this page's source, taken from mdbook's GitHub and edit buttons
+  // (book.toml: git-repository-url, edit-url-template).
+  function linkOf(id) {
+    var icon = document.getElementById(id);
+    var a = icon && icon.closest("a");
+    return a ? a.href : null;
+  }
+  // mdbook's {path} is relative to the book root, i.e. build/md/<page>.md,
+  // the rendered copy; the source is doc/<page>.md.
+  (function fixEditButton() {
+    var icon = document.getElementById("git-edit-button");
+    var a = icon && icon.closest("a");
+    if (a) a.href = a.href.replace("/build/md/", "/doc/");
+  })();
+  var betaNote = null;
+  (function addBetaNote() {
+    var main = document.querySelector("#content main");
+    if (!main) return;
+    var repo = linkOf("git-repository-button");
+    var edit = linkOf("git-edit-button");
+    var div = document.createElement("div");
+    div.className = "beta-note";
+    var b = document.createElement("strong");
+    b.textContent = "Beta.";
+    div.appendChild(b);
+    div.appendChild(document.createTextNode(
+      " This book is a work in progress and may contain errors. "));
+    function link(href, text) {
+      var a = document.createElement("a");
+      a.href = href;
+      a.textContent = text;
+      return a;
+    }
+    if (edit) {
+      div.appendChild(link(edit, "Edit this page"));
+      div.appendChild(document.createTextNode(repo ? " or " : "."));
+    }
+    if (repo) {
+      div.appendChild(link(repo + "/issues", edit ? "open an issue" : "Open an issue"));
+      div.appendChild(document.createTextNode(" on "));
+      div.appendChild(link(repo, "GitHub"));
+      div.appendChild(document.createTextNode("."));
+    }
+    main.insertBefore(div, main.firstChild);
+    betaNote = div;
+  })();
+
   if (typeof path_to_root === "undefined" || !window.fetch) return;
 
   var editionRoot = new URL(path_to_root || "./", window.location.href);
@@ -78,7 +127,7 @@
       a.addEventListener("click", function (ev) { ev.preventDefault(); go(stable); });
       div.appendChild(a);
     }
-    main.insertBefore(div, main.firstChild);
+    main.insertBefore(div, betaNote ? betaNote.nextSibling : main.firstChild);
   }
 
   fetch(new URL("versions.json", siteRoot).href)

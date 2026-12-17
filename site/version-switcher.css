@@ -18,6 +18,13 @@
   vertical-align: middle;
 }
 .edition-pdf:hover { color: var(--icons-hover) !important; }
+.beta-note {
+  margin: 0 0 1em;
+  padding: 0.4em 0.9em;
+  border-left: 4px solid #e8590c;
+  background: rgba(232, 89, 12, 0.07);
+  font-size: 0.85em;
+}
 .edition-banner {
   margin: 0 0 1.5em;
   padding: 0.6em 1em;

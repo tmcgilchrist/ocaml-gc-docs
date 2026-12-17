@@ -41,6 +41,12 @@ writes to them.
   `book.toml`, `tools/` and `site/` from the checkout it lives in and only
   `doc/` from the edition's branch. A release branch therefore differs from
   `master` only in `doc/`, and fixes to the tooling reach every edition.
+- **The beta note** at the top of every page links to this repository's
+  issues and to the page's source on GitHub. The links come from mdbook's
+  GitHub and edit buttons (`git-repository-url` and `edit-url-template`
+  in `book.toml`); `build-edition.sh` points the edit link at the
+  edition's branch (`docs_ref`), so edits land on `release-5.5`,
+  `release-5.6` or `master` as appropriate.
 - **The switcher** (`version-switcher.js`, loaded through `book.toml`) finds
   the site root from mdbook's `path_to_root`, reads `versions.json`, adds a
   selector to the menu bar, and opens the same page in the other edition
